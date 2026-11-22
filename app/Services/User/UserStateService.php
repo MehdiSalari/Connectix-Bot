@@ -29,6 +29,8 @@ use Illuminate\Support\Facades\Log;
  *  - amount         wallet deposit amount
  *  - txID           pending wallet transaction id
  *  - username       account username being linked
+ *  - gift_code      waiting for a gift redemption code
+ *  - gift_msg       waiting for a personal gift message
  */
 class UserStateService
 {

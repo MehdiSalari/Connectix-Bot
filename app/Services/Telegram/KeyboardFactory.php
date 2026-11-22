@@ -7,6 +7,7 @@ namespace App\Services\Telegram;
 use App\Models\BotButton;
 use App\Services\Bot\BotButtonService;
 use App\Services\Bot\ButtonColorService;
+use App\Services\Features\GiftService;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Plan\PlanService;
 use App\Services\User\UserService;
@@ -29,6 +30,7 @@ class KeyboardFactory
         private readonly UserService $users,
         private readonly AdminGuard $admins,
         private readonly BotButtonService $botButtons,
+        private readonly GiftService $gifts,
     ) {}
 
     /**
@@ -46,7 +48,12 @@ class KeyboardFactory
         $activeButtons = $this->botButtons->getActiveButtons('main_menu');
 
         if (! empty($activeButtons)) {
-            return $this->buildDynamicMainMenu($activeButtons, $chatId);
+            $rows = $this->buildDynamicMainMenu($activeButtons, $chatId);
+            if ($this->gifts->enabled()) {
+                $rows[] = [['text' => '🎁 | هدیه دادن سرویس', 'callback_data' => 'gift']];
+            }
+
+            return $rows;
         }
 
         // Legacy hardcoded fallback — must match exactly what tests pin
@@ -70,6 +77,10 @@ class KeyboardFactory
         $rows[] = [
             ['text' => '👝 |  کیف پول', 'callback_data' => 'wallet'],
         ];
+
+        if ($this->gifts->enabled()) {
+            $rows[] = [['text' => '🎁 | هدیه دادن سرویس', 'callback_data' => 'gift']];
+        }
 
         $panel = $this->panelButton($chatId);
 

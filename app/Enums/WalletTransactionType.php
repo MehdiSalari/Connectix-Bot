@@ -16,6 +16,8 @@ enum WalletTransactionType: string
     case WelcomeCredit = 'WELCOME_CREDIT';
     case Gateway = 'GATEWAY';
     case Refund = 'REFUND';
+    case Gift = 'GIFT';
+    case GiftRefund = 'GIFT_REFUND';
 
     public function label(): string
     {
@@ -26,6 +28,8 @@ enum WalletTransactionType: string
             self::WelcomeCredit => 'هدیه خوش‌آمدگویی',
             self::Gateway => 'درگاه آنلاین',
             self::Refund => 'بازپرداخت',
+            self::Gift => 'خرید کد هدیه',
+            self::GiftRefund => 'بازگشت وجه هدیه',
         };
     }
 }

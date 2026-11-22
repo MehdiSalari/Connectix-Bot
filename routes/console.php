@@ -6,6 +6,7 @@ use App\Console\Commands\SyncUserProfilesCommand;
 use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
+use App\Services\Features\GiftService;
 use App\Services\Notifications\NotificationBotService;
 use App\Services\Panels\BundleService;
 use App\Services\Telegram\TelegramService;
@@ -116,4 +117,10 @@ Schedule::call(fn () => app(ExtraTrafficService::class)->reconcileStaleProcessin
 Schedule::call(fn () => app(AutoRenewService::class)->runIfDue())
     ->name('auto-renew-due')
     ->everyTenMinutes()
+    ->withoutOverlapping();
+
+// A gift redemption POST has no seller-side idempotency guarantee; freeze stale claims for an operator, never retry them.
+Schedule::call(fn () => app(GiftService::class)->reconcileStaleClaims())
+    ->name('gift-redemption-reconcile')
+    ->everyMinute()
     ->withoutOverlapping();

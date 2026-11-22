@@ -11,6 +11,7 @@ use App\Models\WelcomeCreditLog;
 use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
+use App\Services\Features\PostConfigService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -309,6 +310,31 @@ class AdminFeaturesTest extends TestCase
             ->assertForbidden();
 
         $this->assertSame('1', DB::table('panel_settings')->where('setting_key', 'autorenew_on')->value('setting_value'));
+    }
+
+    public function test_post_config_and_glass_button_settings_are_saved_for_purchase_and_renewal_contexts(): void
+    {
+        $this->postingAs()
+            ->post(route('admin.features.store'), [
+                'form' => 'post_config',
+                'post_enabled' => '1',
+                'post_text' => 'سلام {name}؛ {username}',
+                'post_on_buy' => '1',
+                'post_on_renew' => '1',
+                'post_on_test' => '0',
+                'post_buttons' => [
+                    [['text' => 'راهنما', 'url' => 'https://example.test/help', 'color' => 'success', 'icon' => '123456']],
+                ],
+            ])
+            ->assertOk()
+            ->assertSee('تنظیمات پیام پس از خرید ذخیره شد.');
+
+        $settings = app(PostConfigService::class)->settings();
+        $this->assertTrue($settings['enabled']);
+        $this->assertTrue($settings['on_buy']);
+        $this->assertTrue($settings['on_renew']);
+        $this->assertFalse($settings['on_test']);
+        $this->assertSame('https://example.test/help', $settings['buttons'][0][0]['url']);
     }
 
     // -----------------------------------------------------------------

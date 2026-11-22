@@ -18,6 +18,7 @@ use App\Http\Controllers\Admin\AdminDashboardController;
 use App\Http\Controllers\Admin\AdminFeaturesController;
 use App\Http\Controllers\Admin\AdminFlashSaleController;
 use App\Http\Controllers\Admin\AdminGatewayController;
+use App\Http\Controllers\Admin\AdminGiftController;
 use App\Http\Controllers\Admin\AdminGuideController;
 use App\Http\Controllers\Admin\AdminLocalServiceController;
 use App\Http\Controllers\Admin\AdminLoginController;
@@ -388,6 +389,13 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('flash-sales', [AdminFlashSaleController::class, 'index'])
             ->middleware('admin.role:admin')
             ->name('flash-sales.store');
+
+        Route::get('gifts', [AdminGiftController::class, 'index'])
+            ->middleware('admin.role:admin,editor')
+            ->name('gifts.index');
+        Route::post('gifts', [AdminGiftController::class, 'store'])
+            ->middleware('admin.role:admin')
+            ->name('gifts.store');
 
         Route::get('loyalty', [AdminLoyaltyController::class, 'index'])
             ->middleware('admin.role:admin,editor')

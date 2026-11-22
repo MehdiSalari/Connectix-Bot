@@ -18,6 +18,7 @@ use App\Telegram\Handlers\ExtraTrafficHandler;
 use App\Telegram\Handlers\FaqHandler;
 use App\Telegram\Handlers\FreeTestHandler;
 use App\Telegram\Handlers\GatewayHandler;
+use App\Telegram\Handlers\GiftHandler;
 use App\Telegram\Handlers\GuideHandler;
 use App\Telegram\Handlers\LoyaltyHandler;
 use App\Telegram\Handlers\MainMenuHandler;
@@ -54,6 +55,7 @@ class HandlerRegistry
      */
     private const HANDLERS = [
         StartHandler::class,
+        GiftHandler::class,
         AutoRenewHandler::class,
         ExtraTrafficHandler::class,
         MainMenuHandler::class,

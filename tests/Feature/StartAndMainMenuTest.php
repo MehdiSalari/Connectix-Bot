@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\GiftCode;
 use App\Models\Panel;
 use App\Models\User;
 use App\Services\Telegram\MessageFactory;
@@ -165,6 +166,31 @@ class StartAndMainMenuTest extends TestCase
         $this->assertContains('💁🏻‍♂️ | پشتیبانی|support', $labels);
         $this->assertContains('❓ | سوالات متداول|faq', $labels);
         $this->assertContains('👝 |  کیف پول|wallet', $labels);
+        $this->assertContains('🎁 | هدیه دادن سرویس|gift', $labels);
+    }
+
+    public function test_gift_deep_link_opens_the_claim_preview_instead_of_the_home_screen(): void
+    {
+        $user = $this->makeUser(777);
+        GiftCode::query()->create([
+            'code' => 'AIRO-ABCD-EFGH',
+            'plan_id' => 'plan-1',
+            'plan_title' => '۳۰ گیگ یک ماهه',
+            'price' => 100000,
+            'source' => 'user',
+            'buyer_chat_id' => '555',
+            'status' => GiftCode::ACTIVE,
+            'expires_at' => now()->addDays(30),
+        ]);
+
+        $this->app->make(StartHandler::class)->handle(
+            $this->update('/start gift-AIRO-ABCD-EFGH'),
+            $user,
+        );
+
+        $this->assertStringContainsString('یک هدیه برای شما آماده است', implode("\n", $this->sentMessages()));
+        $labels = $this->labelsAndCallbacks($this->lastKeyboard());
+        $this->assertContains('🎉 | دریافت هدیه|gift_claim:AIRO-ABCD-EFGH', $labels);
     }
 
     public function test_an_admin_gets_the_management_panel_button(): void

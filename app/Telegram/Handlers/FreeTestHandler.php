@@ -8,6 +8,7 @@ use App\Exceptions\ConnectixApiException;
 use App\Models\Client;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Features\PostConfigService;
 use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Plan\PlanService;
 use App\Services\Telegram\MessageFactory;
@@ -37,6 +38,7 @@ class FreeTestHandler implements UpdateHandler
         private readonly ConnectixService $connectix,
         private readonly MessageFactory $messages,
         private readonly SubscriptionQrDeliveryService $qrDelivery,
+        private readonly PostConfigService $postConfig,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -185,7 +187,7 @@ class FreeTestHandler implements UpdateHandler
             return;
         }
 
-        $this->confirm($update, $user, $client);
+        $this->confirm($update, $user, $clientId, $client);
     }
 
     /**
@@ -350,7 +352,7 @@ class FreeTestHandler implements UpdateHandler
      *
      * @param  array<string, mixed>  $client
      */
-    private function confirm(TelegramUpdate $update, User $user, array $client): void
+    private function confirm(TelegramUpdate $update, User $user, string $clientId, array $client): void
     {
         $username = (string) ($client['username'] ?? '');
         $password = (string) ($client['password'] ?? '');
@@ -372,6 +374,10 @@ class FreeTestHandler implements UpdateHandler
         }
 
         $this->render($update, $user, $this->messages->make('test_created').$body, $rows);
+        $this->postConfig->send((string) $user->chat_id, 'test', [
+            'username' => $username,
+            'client_id' => $clientId,
+        ]);
     }
 
     // -----------------------------------------------------------------

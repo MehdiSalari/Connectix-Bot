@@ -10,6 +10,7 @@ use App\Models\Client;
 use App\Models\Payment;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Features\PostConfigService;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Payment\PaymentService;
@@ -45,6 +46,7 @@ class ClientProvisioner
         private readonly PanelSettingsService $settings,
         private readonly CustomPlanProvisioningService $customPlans,
         private readonly SubscriptionQrDeliveryService $qrDelivery,
+        private readonly PostConfigService $postConfig,
     ) {}
 
     /**
@@ -444,6 +446,10 @@ class ClientProvisioner
         if ($isNewAccount && isset($client['subscription_link'])) {
             $this->qrDelivery->send((string) $user->chat_id, (string) $client['subscription_link']);
         }
+
+        $this->postConfig->send((string) $user->chat_id, $isNewAccount ? 'buy' : 'renew', [
+            'username' => $username,
+        ]);
     }
 
     /**

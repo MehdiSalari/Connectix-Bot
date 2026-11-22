@@ -6,6 +6,7 @@ namespace App\Telegram\Handlers;
 
 use App\Models\GatewayOrder;
 use App\Models\User;
+use App\Services\Features\GiftService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeGiftService;
 use App\Services\Gateways\OnlineGatewayService;
@@ -35,6 +36,7 @@ class StartHandler implements UpdateHandler
         private readonly KeyboardFactory $keyboards,
         private readonly UserStateService $state,
         private readonly OnlineGatewayService $gateways,
+        private readonly GiftService $gifts,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -45,7 +47,9 @@ class StartHandler implements UpdateHandler
 
         $text = trim((string) $update->text());
 
-        return $text === '/start' || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-[a-f0-9]{32}$/i', $text) === 1;
+        return $text === '/start'
+            || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-[a-f0-9]{32}$/i', $text) === 1
+            || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gift-[A-Z0-9-]{8,24}$/i', $text) === 1;
     }
 
     public function handle(TelegramUpdate $update, User $user): void
@@ -53,6 +57,16 @@ class StartHandler implements UpdateHandler
         $chatId = (string) $user->chat_id;
 
         $this->state->tryClear($user);
+
+        if (preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gift-([A-Z0-9-]{8,24})$/i', trim((string) $update->text()), $matches) === 1) {
+            $screen = $this->gifts->handleDeepLink($user, $matches[1]);
+            $this->telegram->sendMessage($chatId, $screen['text'], [
+                'parse_mode' => 'HTML',
+                'reply_markup' => $screen['reply_markup'],
+            ]);
+
+            return;
+        }
 
         if (preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-([a-f0-9]{32})$/i', trim((string) $update->text()), $matches) === 1) {
             $order = GatewayOrder::query()

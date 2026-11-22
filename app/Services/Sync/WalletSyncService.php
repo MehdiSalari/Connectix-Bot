@@ -225,6 +225,8 @@ class WalletSyncService
             WalletTransactionType::DoneByAdmin->value => WalletTransactionType::DoneByAdmin,
             WalletTransactionType::Buy->value => WalletTransactionType::Buy,
             WalletTransactionType::Refund->value => WalletTransactionType::Refund,
+            WalletTransactionType::Gift->value => WalletTransactionType::Gift,
+            WalletTransactionType::GiftRefund->value => WalletTransactionType::GiftRefund,
             default => $operation === WalletOperation::Decrease
                 ? WalletTransactionType::Buy
                 : WalletTransactionType::CardToCard,

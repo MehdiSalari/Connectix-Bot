@@ -97,6 +97,61 @@
         <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره اعتبار خوشآمدگویی</button>
     </form>
 
+    <!-- Post config / GlassButtons -->
+    <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        @csrf
+        <input type="hidden" name="form" value="post_config">
+        <h2 class="font-black text-lg"><i class="fas fa-comment-dots ml-2 text-amber-500"></i> پیام پس از خرید و دکمه‌های شیشه‌ای</h2>
+        <label class="flex items-center gap-2 text-sm font-bold"><input type="checkbox" name="post_enabled" value="1" @checked($postConfig['enabled'])> فعال بودن پیام تکمیلی</label>
+        <div class="flex flex-wrap gap-4 text-sm">
+            <label class="flex items-center gap-2"><input type="checkbox" name="post_on_buy" value="1" @checked($postConfig['on_buy'])> خرید جدید</label>
+            <label class="flex items-center gap-2"><input type="checkbox" name="post_on_renew" value="1" @checked($postConfig['on_renew'])> تمدید</label>
+            <label class="flex items-center gap-2"><input type="checkbox" name="post_on_test" value="1" @checked($postConfig['on_test'])> اکانت تست</label>
+        </div>
+        <label class="block text-sm font-bold">متن پیام (HTML مجاز؛ متغیرها: <code>{name}</code>، <code>{username}</code>)
+            <textarea name="post_text" rows="4" maxlength="3500" class="mt-1 w-full rounded-xl border border-gray-300 p-3">{{ $postConfig['text'] }}</textarea>
+        </label>
+        <div class="space-y-3">
+            <div class="text-sm font-bold">دکمه‌های لینک (هر ردیف حداکثر دو دکمه)</div>
+            @for ($row = 0; $row < 3; $row++)
+                <div class="grid md:grid-cols-2 gap-3 rounded-xl border border-gray-200 p-3">
+                    @for ($button = 0; $button < 2; $button++)
+                        @php($item = $postConfig['buttons'][$row][$button] ?? ['text' => '', 'url' => '', 'color' => 'primary', 'icon' => ''])
+                        <div class="space-y-2">
+                            <label class="block text-xs">متن دکمه
+                                <input name="post_buttons[{{ $row }}][{{ $button }}][text]" maxlength="60" value="{{ $item['text'] ?? '' }}" class="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5">
+                            </label>
+                            <label class="block text-xs">لینک (HTTP/HTTPS یا tg://)
+                                <input name="post_buttons[{{ $row }}][{{ $button }}][url]" maxlength="512" dir="ltr" value="{{ $item['url'] ?? '' }}" class="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5 font-mono">
+                            </label>
+                            <div class="grid grid-cols-2 gap-2">
+                                <label class="block text-xs">رنگ
+                                <select name="post_buttons[{{ $row }}][{{ $button }}][color]" class="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5">
+                                        <option value="primary" @selected(($item['color'] ?? 'primary') === 'primary')>آبی</option>
+                                        <option value="success" @selected(($item['color'] ?? '') === 'success')>سبز</option>
+                                        <option value="danger" @selected(($item['color'] ?? '') === 'danger')>قرمز</option>
+                                        <option value="none" @selected(($item['color'] ?? '') === 'none')>بدون رنگ</option>
+                                    </select>
+                                </label>
+                                <label class="block text-xs">شناسه ایموجی پرمیوم
+                                    <input name="post_buttons[{{ $row }}][{{ $button }}][icon]" maxlength="32" dir="ltr" value="{{ $item['icon'] ?? '' }}" class="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5 font-mono">
+                                </label>
+                            </div>
+                        </div>
+                    @endfor
+                </div>
+            @endfor
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <button class="rounded-xl bg-violet-600 px-5 py-2.5 font-bold text-white">ذخیره پیام و دکمه‌ها</button>
+        </div>
+    </form>
+    <form method="POST" class="mb-6">
+        @csrf
+        <input type="hidden" name="form" value="post_config_sample">
+        <button class="rounded-xl border border-violet-300 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-800">ارسال پیام نمونه به مدیر</button>
+    </form>
+
     <!-- Auto renew -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
         @csrf

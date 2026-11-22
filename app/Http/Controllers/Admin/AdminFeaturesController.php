@@ -9,6 +9,7 @@ use App\Models\PanelSetting;
 use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
+use App\Services\Features\PostConfigService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
 use Illuminate\Http\Request;
@@ -23,7 +24,7 @@ use Illuminate\View\View;
  */
 class AdminFeaturesController extends Controller
 {
-    public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew): View
+    public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew, PostConfigService $postConfig): View
     {
         $actionMsg = null;
 
@@ -140,6 +141,35 @@ class AdminFeaturesController extends Controller
                     ]);
                     $autoRenew->saveSettings(! empty($validated['autorenew_enabled']), (int) $validated['autorenew_lead_hours']);
                     $actionMsg = ['type' => 'success', 'text' => 'تنظیمات تمدید خودکار ذخیره شد.'];
+                } elseif ($form === 'post_config') {
+                    $validated = $request->validate([
+                        'post_enabled' => ['nullable', 'boolean'],
+                        'post_text' => ['nullable', 'string', 'max:3500'],
+                        'post_on_buy' => ['nullable', 'boolean'],
+                        'post_on_renew' => ['nullable', 'boolean'],
+                        'post_on_test' => ['nullable', 'boolean'],
+                        'post_buttons' => ['nullable', 'array', 'max:12'],
+                        'post_buttons.*' => ['nullable', 'array', 'max:4'],
+                        'post_buttons.*.*.text' => ['nullable', 'string', 'max:60'],
+                        'post_buttons.*.*.url' => ['nullable', 'string', 'max:512'],
+                        'post_buttons.*.*.color' => ['nullable', 'in:primary,success,danger,none'],
+                        'post_buttons.*.*.icon' => ['nullable', 'regex:/^\d{1,32}$/'],
+                    ]);
+                    $postConfig->saveSettings([
+                        'enabled' => ! empty($validated['post_enabled']),
+                        'text' => $validated['post_text'] ?? '',
+                        'on_buy' => ! empty($validated['post_on_buy']),
+                        'on_renew' => ! empty($validated['post_on_renew']),
+                        'on_test' => ! empty($validated['post_on_test']),
+                        'buttons' => $validated['post_buttons'] ?? [],
+                    ]);
+                    $actionMsg = ['type' => 'success', 'text' => 'تنظیمات پیام پس از خرید ذخیره شد.'];
+                } elseif ($form === 'post_config_sample') {
+                    $chatId = (string) ($request->user('admin')?->chat_id ?? '');
+                    $sent = $chatId !== '' && $postConfig->sendSample($chatId);
+                    $actionMsg = $sent
+                        ? ['type' => 'success', 'text' => 'پیام نمونه برای حساب مدیر ارسال شد.']
+                        : ['type' => 'error', 'text' => 'ارسال نمونه انجام نشد؛ متن و تنظیمات پیام را بررسی کنید.'];
                 }
             } catch (ValidationException $e) {
                 $actionMsg = ['type' => 'error', 'text' => 'اطلاعات واردشده معتبر نیست.'];
@@ -171,6 +201,7 @@ class AdminFeaturesController extends Controller
                 'lead_hours' => $autoRenew->leadHours(),
                 ...$autoRenew->stats(),
             ],
+            'postConfig' => $postConfig->settings(),
         ]);
     }
 }

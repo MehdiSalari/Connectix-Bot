@@ -68,6 +68,7 @@
             'coupons'   => ['route' => 'admin.coupons.index', 'label' => 'کد تخفیف', 'icon' => '<path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2a2 2 0 0 0 0 6v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-6V7Zm10.5 3h3v2h-3v-2Zm0 4h3v2h-3v-2Z"/>'],
             'custom-plan' => ['route' => 'admin.custom-plan.index', 'label' => 'پلن سفارشی', 'icon' => '<path d="M21 3H3a1 1 0 0 0-1 1v5h20V4a1 1 0 0 0-1-1ZM2 11v9a1 1 0 0 0 1 1h7V11H2Zm12 10h7a1 1 0 0 0 1-1v-9h-8v10Z"/>'],
             'flash-sales' => ['route' => 'admin.flash-sales.index', 'label' => 'حراج زمان‌دار', 'icon' => '<path d="M13 2 3 14h7l-1 8 11-13h-7l1-7Z"/>'],
+            'gifts'     => ['route' => 'admin.gifts.index', 'label' => 'کدهای هدیه', 'icon' => '<path d="M20 7h-2.2A3 3 0 1 0 12 4.8 3 3 0 1 0 6.2 7H4a2 2 0 0 0-2 2v3h9V7H4v2h16V7ZM6 4.5A1.5 1.5 0 1 1 9 4.5 1.5 1.5 0 0 1 6 4.5Zm9-1.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM2 14v5a2 2 0 0 0 2 2h7v-7H2Zm11 7h7a2 2 0 0 0 2-2v-5h-9v7Z"/>'],
             'loyalty'   => ['route' => 'admin.loyalty.index', 'label' => 'سیستم امتیازدهی', 'icon' => '<path d="m12 17.3-6.2 3.7 1.7-7L2 9.2l7.1-.6L12 2l2.9 6.6 7.1.6-5.5 4.8 1.7 7L12 17.3Z"/>'],
             'cards'     => ['route' => 'admin.cards.index', 'label' => 'کارت‌های مشکوک', 'icon' => '<path d="M12 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 12c-4.4 0-8 1.8-8 4v4h16v-4c0-2.2-3.6-4-8-4Z"/>'],
             'buttons'   => ['route' => 'admin.buttons.index', 'label' => 'دکمه‌های صفحه اصلی', 'icon' => '<path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 6h10v2H7v-2Zm0 4h6v2H7v-2Z"/>'],
@@ -86,7 +87,7 @@
         // لینک‌هایش موجود باشد؛ لینک‌هایِ بدون مسیرِ ثبت‌شده رد می‌شوند.
         $navGroups = [
             'عمومی'    => ['dashboard', 'users', 'orders', 'wallet', 'sms', 'resellers', 'tickets', 'admins'],
-            'فروشگاه'  => ['gateways', 'panels', 'bundles', 'connectix-accounts', 'crypto', 'coupons', 'custom-plan', 'flash-sales', 'loyalty', 'cards'],
+            'فروشگاه'  => ['gateways', 'panels', 'bundles', 'connectix-accounts', 'crypto', 'coupons', 'custom-plan', 'flash-sales', 'gifts', 'loyalty', 'cards'],
             'ربات'     => ['settings', 'guides', 'appearance', 'broadcast', 'buttons', 'emojis', 'winback', 'notifications', 'features'],
             'حساب'     => ['account', 'security', 'activity'],
         ];

@@ -13,6 +13,10 @@
 > وضعیت P3.3/P3.4 در مرجع v8: Extra Traffic برای اکانت‌های محلی `P{panel}_{remote}` و Bundle `BN{id}` پیاده شد؛ تنظیم حداکثر ۸ بسته، قیمت سمت سرور، Bot callback با ownership check و update-ID idempotency، debit/order/ledger اتمیک، افزایش limit پنل و pooled Bundle cap، refund فقط برای شکست قطعی، و `manual_review` بدون retry/refund برای outcome مبهم یا processing رهاشده (با scheduler بازیابی) پیاده شده‌اند. Migration `2026_11_22_000012` است. آزمون‌های SQLite/fake جایگزین MySQL concurrency و API واقعی نیستند.
 >
 > وضعیت P3.1/P3.2 در مرجع v8: AutoRenew با opt-in هر اکانت، آخرین پلن موفق، قیمت روز با تخفیف نماینده/حراج، lead window، trigger انقضا/اتمام حجم، cooldown، lock، برداشت اتمیک، Payment + ClientProvisioner، refund یک‌باره برای شکست قطعی، و manual_review برای نتیجه مبهم پیاده شد. تنظیمات/وضعیت در Admin Features و دکمه روشن/خاموش در جزئیات اکانت است؛ scheduler هر ۱۰ دقیقه اجرا می‌شود. Migration `2026_11_23_000001` است. SQLite/fake جایگزین MySQL concurrency و API زنده نیست.
+>
+> وضعیت P3.5–P3.8: Gift Card با خرید کیف پولی اتمیک از Seller catalog (مطابق v8؛ بدون local-panel plans و بدون Free/custom/manual)، کد امن/expiry/پیام، deep link، claim یک‌باره، rate limit، provisioning، admin campaign/list/filter/cancel/refund و ledgerهای `GIFT`/`GIFT_REFUND` منتقل شد. Migration `2026_11_23_000002` است. POST مبهم یا claim stale به `manual_review` می‌رود؛ بدون retry و بدون refund خودکار. اپراتور می‌تواند پس از بررسی remote، complete/release/refund را بدون ارسال POST جدید ثبت کند. تست‌های focused Gift/PostConfig در 2026-11-23: `151 passed / 591 assertions`؛ MySQL concurrency و Seller API واقعی هنوز نیازمند acceptance هستند.
+>
+> وضعیت P5.5/P6.10/P6.17: PostConfig/GlassButtons برای پیام پس از خرید، تمدید، تست رایگان و Gift با placeholderهای escaped `{name}`/`{username}`، HTML، URL allowlist سازگار با v8، colored inline buttons، custom emoji و fallback بعد از rejection قطعی Telegram اضافه شدند. تنظیمات و ارسال نمونه در Admin Features است؛ ارسال با transport ambiguity تکرار نمی‌شود. TicketButton injection در ChannelPost/Guide/Ticket/Broadcast و parity تمام callerهای v8 باقی است.
 
 ---
 
