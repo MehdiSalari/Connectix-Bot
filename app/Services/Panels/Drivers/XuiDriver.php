@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Panels\Drivers;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * 3x-ui (MHSanaei/3x-ui, legacy /panel/api/inbounds/* endpoints).
@@ -16,7 +18,7 @@ use Illuminate\Support\Facades\Http;
  * the login and the API requests.
  * extra: inbound_id (required), flow, sub_base, otp.
  */
-class XuiDriver implements PanelDriverInterface
+class XuiDriver implements PanelLifecycleDriverInterface
 {
     public function __construct(
         private readonly array $panel,
@@ -75,13 +77,8 @@ class XuiDriver implements PanelDriverInterface
 
     private function inbound(): ?array
     {
-        $response = $this->loggedInRequest('GET', '/panel/api/inbounds/get/'.$this->inboundId());
-
-        if ($response === null || $response->status() !== 200 || ! $response->json('success')) {
-            return null;
-        }
-
-        $obj = $response->json('obj');
+        $payload = $this->request('GET', '/panel/api/inbounds/get/'.$this->inboundId());
+        $obj = $payload['obj'] ?? null;
 
         return is_array($obj) ? $obj : null;
     }
@@ -91,9 +88,16 @@ class XuiDriver implements PanelDriverInterface
      * with the same cookie jar. Http::fake in tests matches per URL, and the
      * cookie persists across requests on the same client instance.
      */
-    private function loggedInRequest(string $method, string $path)
+    private function loggedInRequest(string $method, string $path, ?array $payload = null)
     {
-        $client = Http::asJson()->acceptJson();
+        $extra = is_array($this->panel['extra'] ?? null) ? $this->panel['extra'] : [];
+        $verify = ($extra['verify_ssl'] ?? true) !== false;
+        $readOnly = strtoupper($method) === 'GET';
+        $client = Http::asJson()->acceptJson()
+            ->connectTimeout($readOnly ? 5 : 10)
+            ->timeout($readOnly ? 15 : 30)
+            ->withoutRedirecting()
+            ->withOptions(['verify' => $verify]);
 
         $form = [
             'username' => (string) ($this->panel['username'] ?? ''),
@@ -104,7 +108,12 @@ class XuiDriver implements PanelDriverInterface
             $form['twoFactorCode'] = $otp;
         }
 
-        $login = Http::asForm()->acceptJson()->post($this->url('/login'), $form);
+        $login = Http::asForm()->acceptJson()
+            ->connectTimeout(10)
+            ->timeout(30)
+            ->withoutRedirecting()
+            ->withOptions(['verify' => $verify])
+            ->post($this->url('/login'), $form);
 
         if ($login->status() !== 200 || ! $login->json('success')) {
             return null;
@@ -116,10 +125,248 @@ class XuiDriver implements PanelDriverInterface
         // handle did).
         $cookie = $login->header('Set-Cookie');
 
-        return $client->when(
+        $request = $client->when(
             $cookie !== null && $cookie !== '',
             fn ($http) => $http->withHeaders(['Cookie' => $this->cookiePair($cookie)]),
-        )->send($method, $this->url($path));
+        );
+
+        return $request->send($method, $this->url($path), $payload === null ? [] : ['json' => $payload]);
+    }
+
+    /** @return array<string, mixed> */
+    private function request(string $method, string $path, ?array $payload = null): array
+    {
+        try {
+            $response = $this->loggedInRequest($method, $path, $payload);
+        } catch (ConnectionException $e) {
+            throw new PanelDriverException('ارتباط با 3x-ui قطع شد؛ نتیجه درخواست قابل تعیین نیست.', 0,
+                in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true));
+        }
+
+        if ($response === null) {
+            throw new PanelDriverException('ورود به 3x-ui ناموفق بود.', 401);
+        }
+
+        if (! $response->successful()) {
+            throw PanelDriverException::fromResponse('3x-ui', $method, $response->status(), $response->body());
+        }
+
+        $data = $response->json();
+        if (! is_array($data)) {
+            return [];
+        }
+        if (array_key_exists('success', $data) && ! $data['success']) {
+            throw new PanelDriverException('درخواست 3x-ui رد شد: '.(string) ($data['msg'] ?? 'unknown error'), 400, false, $response->body());
+        }
+
+        return $data;
+    }
+
+    /** @return array{0: array<string, mixed>, 1: array<string, mixed>}|null */
+    private function find(string $email): ?array
+    {
+        $inbound = $this->inbound();
+        if ($inbound === null) {
+            throw new PanelDriverException('inbound پیدا نشد.', 404);
+        }
+        $settings = json_decode((string) ($inbound['settings'] ?? ''), true);
+        foreach (($settings['clients'] ?? []) as $client) {
+            if (is_array($client) && ($client['email'] ?? null) === $email) {
+                return [$client, $inbound];
+            }
+        }
+
+        return null;
+    }
+
+    private function clientKey(array $client): string
+    {
+        return (string) ($client['id'] ?? $client['password'] ?? $client['email'] ?? '');
+    }
+
+    private function gbToBytes(float $gb): int
+    {
+        return $gb > 0 ? (int) round($gb * 1073741824) : 0;
+    }
+
+    private function uuid4(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
+        $hex = bin2hex($bytes);
+
+        return substr($hex, 0, 8).'-'.substr($hex, 8, 4).'-'.substr($hex, 12, 4).'-'.substr($hex, 16, 4).'-'.substr($hex, 20);
+    }
+
+    private function newExpire(int $currentExpire, int $days): int
+    {
+        return $days > 0 ? max(time(), $currentExpire) + $days * 86400 : 0;
+    }
+
+    public function create(string $username, int $days, float $gb, int $devices, string $note): string
+    {
+        $inbound = $this->inbound();
+        if ($inbound === null) {
+            throw new PanelDriverException('inbound پیدا نشد.', 404);
+        }
+        $protocol = (string) ($inbound['protocol'] ?? '');
+        $client = [
+            'email' => $username,
+            'limitIp' => max(0, $devices),
+            'totalGB' => $this->gbToBytes($gb),
+            'expiryTime' => $days > 0 ? (time() + $days * 86400) * 1000 : 0,
+            'enable' => true,
+            'tgId' => '',
+            'subId' => bin2hex(random_bytes(8)),
+            'comment' => $note,
+            'reset' => 0,
+        ];
+        if ($protocol === 'trojan') {
+            $client['password'] = bin2hex(random_bytes(8));
+        } elseif (in_array($protocol, ['vless', 'vmess'], true)) {
+            $client['id'] = $this->uuid4();
+            if ($protocol === 'vless') {
+                $client['flow'] = $this->extra('flow');
+            }
+        } else {
+            throw new PanelDriverException("پروتکل inbound ({$protocol}) پشتیبانی نمی‌شود.", 400);
+        }
+
+        $this->request('POST', '/panel/api/inbounds/addClient', [
+            'id' => $this->inboundId(),
+            'settings' => json_encode(['clients' => [$client]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+
+        return $username;
+    }
+
+    public function get(string $remote): ?array
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            return null;
+        }
+        [$client] = $found;
+        $up = 0;
+        $down = 0;
+        $limit = (int) ($client['totalGB'] ?? 0);
+        try {
+            $traffic = $this->request('GET', '/panel/api/inbounds/getClientTraffics/'.rawurlencode($remote));
+            if (is_array($traffic['obj'] ?? null)) {
+                $up = (int) ($traffic['obj']['up'] ?? 0);
+                $down = (int) ($traffic['obj']['down'] ?? 0);
+                $limit = (int) ($traffic['obj']['total'] ?? $limit);
+            }
+        } catch (PanelDriverException) {
+            // The traffic row may not exist yet; keep the zero counters.
+        }
+
+        $expiryMs = (int) ($client['expiryTime'] ?? 0);
+        $expiry = $expiryMs > 0 ? intdiv($expiryMs, 1000) : 0;
+        $used = $up + $down;
+        $status = empty($client['enable']) ? 'disabled'
+            : (($expiry > 0 && $expiry < time()) ? 'expired'
+                : (($limit > 0 && $used >= $limit) ? 'limited' : 'active'));
+        $sub = '';
+        if ($this->extra('sub_base') !== '' && ! empty($client['subId'])) {
+            $sub = rtrim($this->extra('sub_base'), '/').'/'.$client['subId'];
+        }
+
+        return [
+            'username' => $remote,
+            'status' => $status,
+            'used' => $used,
+            'limit' => $limit,
+            'expire' => $expiry,
+            'sub' => $sub,
+            'note' => (string) ($client['comment'] ?? ''),
+            'created' => (int) (intdiv((int) ($client['created_at'] ?? 0), 1000)),
+        ];
+    }
+
+    public function renew(string $remote, int $days, float $gb, int $devices, string $note): void
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            throw new PanelDriverException('کاربر در 3x-ui پیدا نشد.', 404);
+        }
+        [$client] = $found;
+        $currentExpiryMs = (int) ($client['expiryTime'] ?? 0);
+        $currentExpiry = $currentExpiryMs > 0 ? intdiv($currentExpiryMs, 1000) : 0;
+        $client['totalGB'] = $this->gbToBytes($gb);
+        $client['expiryTime'] = $days > 0 ? $this->newExpire($currentExpiry, $days) * 1000 : 0;
+        $client['limitIp'] = max(0, $devices);
+        $client['enable'] = true;
+        $client['comment'] = $note;
+        $this->request('POST', '/panel/api/inbounds/updateClient/'.rawurlencode($this->clientKey($client)), [
+            'id' => $this->inboundId(),
+            'settings' => json_encode(['clients' => [$client]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+
+        try {
+            $this->request('POST', '/panel/api/inbounds/'.$this->inboundId().'/resetClientTraffic/'.rawurlencode($remote));
+        } catch (\Throwable $e) {
+            Log::warning('3x-ui traffic reset failed after a confirmed renewal.', ['username' => $remote, 'error' => $e->getMessage()]);
+        }
+    }
+
+    public function delete(string $remote): void
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            return;
+        }
+        $this->request('POST', '/panel/api/inbounds/'.$this->inboundId().'/delClient/'.rawurlencode($this->clientKey($found[0])), []);
+    }
+
+    public function setEnabled(string $remote, bool $enabled): void
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            throw new PanelDriverException('کاربر در 3x-ui پیدا نشد.', 404);
+        }
+        $client = $found[0];
+        $client['enable'] = $enabled;
+        $this->request('POST', '/panel/api/inbounds/updateClient/'.rawurlencode($this->clientKey($client)), [
+            'id' => $this->inboundId(),
+            'settings' => json_encode(['clients' => [$client]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+    }
+
+    public function resetTraffic(string $remote): void
+    {
+        $this->request('POST', '/panel/api/inbounds/'.$this->inboundId().'/resetClientTraffic/'.rawurlencode($remote));
+    }
+
+    public function setLimit(string $remote, int $limitBytes): void
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            throw new PanelDriverException('کاربر در 3x-ui پیدا نشد.', 404);
+        }
+        $client = $found[0];
+        $client['totalGB'] = max(1, $limitBytes);
+        $this->request('POST', '/panel/api/inbounds/updateClient/'.rawurlencode($this->clientKey($client)), [
+            'id' => $this->inboundId(),
+            'settings' => json_encode(['clients' => [$client]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+    }
+
+    public function revokeSub(string $remote): bool
+    {
+        $found = $this->find($remote);
+        if ($found === null) {
+            throw new PanelDriverException('کاربر در 3x-ui پیدا نشد.', 404);
+        }
+        $client = $found[0];
+        $client['subId'] = bin2hex(random_bytes(8));
+        $this->request('POST', '/panel/api/inbounds/updateClient/'.rawurlencode($this->clientKey($client)), [
+            'id' => $this->inboundId(),
+            'settings' => json_encode(['clients' => [$client]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+
+        return true;
     }
 
     private function cookiePair(string $header): string

@@ -10,6 +10,7 @@ use App\Models\Panel;
 use App\Services\Panels\Drivers\HiddifyDriver;
 use App\Services\Panels\Drivers\MarzbanDriver;
 use App\Services\Panels\Drivers\PanelDriverInterface;
+use App\Services\Panels\Drivers\PanelLifecycleDriverInterface;
 use App\Services\Panels\Drivers\PasarGuardDriver;
 use App\Services\Panels\Drivers\RemnawaveDriver;
 use App\Services\Panels\Drivers\XuiDriver;
@@ -247,6 +248,28 @@ class PanelNodeService
             'pasarguard' => new PasarGuardDriver($panel),
             default => throw new \InvalidArgumentException('نوع پنل نامعتبر است.'),
         };
+    }
+
+    /**
+     * Resolve a configured VPN panel only when it supports remote account
+     * lifecycle operations; connection-only drivers must never be used to
+     * pretend a local account was provisioned.
+     */
+    public function accountDriver(int $panelId): PanelLifecycleDriverInterface
+    {
+        $panel = $this->getPanelWithSecret($panelId);
+
+        if ($panel === null) {
+            throw new \InvalidArgumentException('پنل محلی پیدا نشد.');
+        }
+
+        $driver = $this->driver($panel);
+
+        if (! $driver instanceof PanelLifecycleDriverInterface) {
+            throw new \LogicException('این نوع پنل هنوز عملیات ساخت و مدیریت اکانت را پشتیبانی نمی‌کند.');
+        }
+
+        return $driver;
     }
 
     // -----------------------------------------------------------------
