@@ -57,40 +57,60 @@ class PostConfigService
 
     public function send(string $chatId, string $context, array $variables = []): bool
     {
-        $settings = $this->settings();
-        $enabledForContext = match ($context) {
-            'buy' => $settings['on_buy'],
-            'renew' => $settings['on_renew'],
-            'test' => $settings['on_test'],
-            default => false,
-        };
-        if (! $settings['enabled'] || ! $enabledForContext || trim($settings['text']) === '') {
+        try {
+            $settings = $this->settings();
+            $enabledForContext = match ($context) {
+                'buy' => $settings['on_buy'],
+                'renew' => $settings['on_renew'],
+                'test' => $settings['on_test'],
+                default => false,
+            };
+            if (! $settings['enabled'] || ! $enabledForContext || trim($settings['text']) === '') {
+                return false;
+            }
+
+            $user = User::query()->where('chat_id', $chatId)->first();
+            $text = strtr($settings['text'], [
+                '{name}' => e((string) ($user?->name ?? '')),
+                '{username}' => e((string) ($variables['username'] ?? '')),
+            ]);
+
+            return $this->deliver($chatId, EmojiService::renderText($text), $settings);
+        } catch (\Throwable $exception) {
+            // Optional post-delivery copy must never turn an already-created
+            // account/gift into a failed or retryable provisioning result.
+            Log::warning('Post-config message could not be prepared.', [
+                'chat_id' => $chatId,
+                'exception' => class_basename($exception),
+            ]);
+
             return false;
         }
-
-        $user = User::query()->where('chat_id', $chatId)->first();
-        $text = strtr($settings['text'], [
-            '{name}' => e((string) ($user?->name ?? '')),
-            '{username}' => e((string) ($variables['username'] ?? '')),
-        ]);
-
-        return $this->deliver($chatId, EmojiService::renderText($text), $settings);
     }
 
     /** Panel sample ignores enabled/context switches, as in v8. */
     public function sendSample(string $chatId): bool
     {
-        $settings = $this->settings();
-        if (trim($settings['text']) === '') {
+        try {
+            $settings = $this->settings();
+            if (trim($settings['text']) === '') {
+                return false;
+            }
+            $user = User::query()->where('chat_id', $chatId)->first();
+            $text = strtr($settings['text'], [
+                '{name}' => e((string) ($user?->name ?? 'مدیر')),
+                '{username}' => '<code>sample_user</code>',
+            ]);
+
+            return $this->deliver($chatId, EmojiService::renderText($text), $settings);
+        } catch (\Throwable $exception) {
+            Log::warning('Post-config sample could not be prepared.', [
+                'chat_id' => $chatId,
+                'exception' => class_basename($exception),
+            ]);
+
             return false;
         }
-        $user = User::query()->where('chat_id', $chatId)->first();
-        $text = strtr($settings['text'], [
-            '{name}' => e((string) ($user?->name ?? 'مدیر')),
-            '{username}' => '<code>sample_user</code>',
-        ]);
-
-        return $this->deliver($chatId, EmojiService::renderText($text), $settings);
     }
 
     private function deliver(string $chatId, string $text, array $settings): bool
@@ -132,6 +152,9 @@ class PostConfigService
         $params = ['link_preview_options' => ['is_disabled' => true]];
         if (str_contains($description, "can't parse entities")) {
             $fallbackText = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if ($settings['buttons'] !== []) {
+                $params['reply_markup'] = json_encode($this->buttons->markup($settings['buttons']), JSON_UNESCAPED_UNICODE);
+            }
         } elseif (str_contains($description, 'style') || str_contains($description, 'emoji') || str_contains($description, 'icon')) {
             $fallbackText = $text;
             $params['parse_mode'] = 'HTML';

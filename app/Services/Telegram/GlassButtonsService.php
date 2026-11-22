@@ -52,6 +52,9 @@ class GlassButtonsService
         if ($url === '' || strlen($url) > 512) {
             return '';
         }
+        if (preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
+            return '';
+        }
         if (preg_match('/^@[A-Za-z0-9_]{4,32}$/', $url) === 1) {
             return 'https://t.me/'.substr($url, 1);
         }
@@ -64,7 +67,7 @@ class GlassButtonsService
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         if (in_array($scheme, ['http', 'https'], true) && ! empty($parts['host'])) {
-            return $url;
+            return filter_var($url, FILTER_VALIDATE_URL) !== false ? $url : '';
         }
         if ($scheme === 'tg' && ! empty($parts['host'])) {
             return $url;
