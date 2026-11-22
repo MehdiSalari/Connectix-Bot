@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services\Panel;
 
-use App\Exceptions\ConnectixApiException;
-use App\Services\Connectix\ConnectixService;
-use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -14,23 +11,18 @@ use Throwable;
 /**
  * Resolves the reseller's own branding and bot copy.
  *
- * The legacy project called GET /v1/seller/telegram-bot a single time during
- * installation and wrote the response to setup/bot_config.json; every later
- * read went through that file, so each reseller's install rendered its own
- * app name, support handle, channel, card details and message texts.
+ * v8 stores reseller branding and bot copy locally in setup/bot_config.json.
+ * Seller External API does not expose the old telegram-bot configuration
+ * endpoint, so this service resolves local environment and admin overrides only.
  *
- * This service reproduces that contract with a cache instead of a JSON file so
- * a fresh install no longer needs an installer step to become branded:
+ * This service maps that local configuration into the Laravel settings model:
  *
- *  - local .env values always win when they are set (explicit override);
+ *  - local .env values win when they are set;
  *  - otherwise a local override written by the admin settings page
  *    (`panel_settings`) is used;
- *  - otherwise the seller panel value is used;
- *  - and if the panel is unreachable, the previously cached value is kept and
- *    the update continues with degraded branding rather than failing.
+ *  - finally the caller's built-in default is used. v8 has no remote bot-config API.
  *
- * Reads are memoised per request, and the payload is cached in the configured
- * store for `connectix_bot.panel.cache_ttl` seconds.
+ * Local admin overrides are memoised per request; no remote payload/cache exists.
  */
 class PanelSettingsService
 {
@@ -47,9 +39,7 @@ class PanelSettingsService
     ];
 
     /**
-     * Where each resolved field is configured locally, when it is at all.
-     *
-     * An absent entry means the field is panel-only and has no local override.
+     * The local environment key used for each branding field.
      *
      * @var array<string, string>
      */
@@ -63,23 +53,13 @@ class PanelSettingsService
     ];
 
     /**
-     * Memoised merged payload for the current request.
-     *
-     * @var array<string, mixed>|null
-     */
-    private ?array $resolved = null;
-
-    /**
      * Memoised `panel_settings` values for the current request.
      *
      * @var array<string, string>|null
      */
     private ?array $overridesResolved = null;
 
-    public function __construct(
-        private readonly ConnectixService $connectix,
-        private readonly Cache $cache,
-    ) {}
+    public function __construct() {}
 
     /**
      * The branded application name, e.g. the reseller's own product name.
@@ -95,8 +75,7 @@ class PanelSettingsService
     }
 
     /**
-     * The administrator chat ids, from local config or from the admin settings
-     * page, falling back to the seller panel.
+     * The administrator chat ids, from local config or the admin settings page.
      *
      * @return list<string>
      */
@@ -112,10 +91,6 @@ class PanelSettingsService
 
         foreach (['admin_id', 'admin_id_2', 'admin_id_3'] as $key) {
             $id = $this->string($this->overrides()[$key] ?? null);
-
-            if ($id === '') {
-                $id = $this->string($this->botValue($key));
-            }
 
             if ($id !== '') {
                 $ids[] = $id;
@@ -164,9 +139,8 @@ class PanelSettingsService
     }
 
     /**
-     * One bot message. Order of precedence: local override, local admin
-     * settings, seller panel, and finally the built-in default supplied by the
-     * caller.
+     * One bot message. Order of precedence: local environment, local admin
+     * settings, and finally the built-in default supplied by the caller.
      */
     public function message(string $key, ?string $default = null): string
     {
@@ -182,9 +156,7 @@ class PanelSettingsService
             return $stored;
         }
 
-        $fromPanel = $this->string($this->panelMessages()[$key] ?? null);
-
-        return $fromPanel !== '' ? $fromPanel : ($default ?? '');
+        return $default ?? '';
     }
 
     /**
@@ -211,14 +183,30 @@ class PanelSettingsService
      */
     public function all(): array
     {
-        return $this->payload();
+        $admins = $this->adminIds();
+
+        return [
+            'app_name' => $this->appName(),
+            'admin_id' => $admins[0] ?? '',
+            'admin_id_2' => $admins[1] ?? '',
+            'admin_id_3' => $admins[2] ?? '',
+            'support_telegram' => $this->supportTelegram(),
+            'channel_telegram' => $this->channelTelegram(),
+            'telegram_channel_id' => $this->channelId() ?? '',
+            'card_number' => $this->cardNumber(),
+            'card_name' => $this->cardName(),
+            'telegramMessages' => $this->messages(),
+            'bot_active' => $this->flag('connectix_bot.active', 'bot_active', true),
+            'test' => $this->flag('connectix_bot.test_enabled', 'test', true),
+            'force_channel_join' => $this->flag('connectix_bot.force_channel_join', 'force_channel_join', false),
+        ];
     }
 
     /**
      * The local override store, keyed by setting name.
      *
-     * Absent or empty rows are dropped, so a cleared field reverts to the
-     * seller panel value. The query is guarded: on an installation that has
+     * Absent or empty rows are dropped, so a cleared field reverts to local
+     * environment/default configuration. The query is guarded: on an installation that has
      * not run this migration yet, or in a unit test that never touches the
      * database, the store is simply empty instead of throwing.
      *
@@ -249,8 +237,8 @@ class PanelSettingsService
     /**
      * Store a set of admin-edited values as local overrides.
      *
-     * A blank value removes the override, bringing the seller panel value back
-     * into effect - the "clear this field" action of the settings page.
+     * A blank value removes the override, bringing the local environment/default
+     * value back into effect - the "clear this field" action of the settings page.
      * Non-blank values become the highest locally stored answer for that key.
      *
      * @param  array<string, string|null>  $values
@@ -273,7 +261,6 @@ class PanelSettingsService
         }
 
         $this->overridesResolved = null;
-        $this->resolved = null;
     }
 
     /**
@@ -353,122 +340,20 @@ class PanelSettingsService
     // -----------------------------------------------------------------
 
     /**
-     * Merge the cached panel payload with local configuration, once per
-     * request.
-     *
-     * @return array<string, mixed>
-     */
-    private function payload(): array
-    {
-        if ($this->resolved !== null) {
-            return $this->resolved;
-        }
-
-        return $this->resolved = $this->merge($this->panelPayload());
-    }
-
-    /**
-     * Drop the cached panel payload and resolve it again.
-     *
-     * Legacy fetched GET /v1/seller/telegram-bot exactly once, during
-     * installation, and wrote the result to setup/bot_config.json. This is that
-     * fetch, on demand: the installer's bot configuration step calls it so the
-     * reseller's branding is in place the moment the wizard finishes instead of
-     * after the cache expires.
+     * Re-resolve local values for the installer. No remote request is made:
+     * v8 keeps bot configuration local.
      *
      * @return array<string, mixed>
      */
     public function refresh(): array
     {
-        $this->cache->forget('connectix_bot.panel.telegram_bot');
-        $this->resolved = null;
+        $this->overridesResolved = null;
 
-        return $this->payload();
+        return $this->all();
     }
 
     /**
-     * The panel payload, from cache when possible.
-     *
-     * @return array{bot: array<string, mixed>, telegramMessages: array<string, string>}
-     */
-    private function panelPayload(): array
-    {
-        $empty = ['bot' => [], 'telegramMessages' => []];
-
-        if (! config('connectix_bot.panel.enabled', true)) {
-            return $empty;
-        }
-
-        $cacheKey = 'connectix_bot.panel.telegram_bot';
-        $ttl = (int) config('connectix_bot.panel.cache_ttl', 900);
-
-        $cached = $this->cache->get($cacheKey);
-
-        if (is_array($cached) && ($cached['bot'] ?? null) !== null) {
-            return $cached + $empty;
-        }
-
-        try {
-            $fresh = $this->connectix->getTelegramBotConfig();
-
-            $payload = [
-                'bot' => $fresh['bot'],
-                'telegramMessages' => $fresh['telegram_messages'],
-            ];
-
-            if ($ttl > 0) {
-                $this->cache->put($cacheKey, $payload, $ttl);
-            }
-
-            return $payload;
-        } catch (ConnectixApiException $e) {
-            // Branding is never a reason to drop an incoming update: fall back
-            // to the last known payload and carry on with degraded copy.
-            Log::warning('Seller panel branding is unavailable.', [
-                'error' => $e->getMessage(),
-            ]);
-
-            return $cached !== null ? $cached + $empty : $empty;
-        }
-    }
-
-    /**
-     * Panel values win only where the local configuration is silent.
-     *
-     * @param  array{bot: array<string, mixed>, telegramMessages: array<string, string>}  $panel
-     * @return array<string, mixed>
-     */
-    private function merge(array $panel): array
-    {
-        $bot = $panel['bot'];
-
-        return [
-            'app_name' => $this->pick($bot['app_name'] ?? null),
-            'admin_id' => $bot['admin_id'] ?? null,
-            'admin_id_2' => $bot['admin_id_2'] ?? null,
-            'admin_id_3' => $bot['admin_id_3'] ?? null,
-            'support_telegram' => $this->stripAt($this->pick($bot['support_telegram'] ?? null)),
-            'channel_telegram' => $this->stripAt($this->pick($bot['channel_telegram'] ?? null)),
-            'telegram_channel_id' => $this->pick($bot['channel_id'] ?? null),
-            'card_number' => $this->pick($bot['card_number'] ?? null),
-            'card_name' => $this->pick($bot['card_name'] ?? null),
-            'telegramMessages' => $panel['telegramMessages'],
-        ];
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function panelMessages(): array
-    {
-        $messages = $this->payload()['telegramMessages'] ?? [];
-
-        return is_array($messages) ? $messages : [];
-    }
-
-    /**
-     * Local .env value when set, otherwise the local admin settings store,
-     * otherwise the seller panel value.
+     * Local .env value when set, otherwise the local admin settings store.
      */
     private function value(string $key): string
     {
@@ -486,12 +371,7 @@ class PanelSettingsService
             }
         }
 
-        return $this->string($this->payload()[$key] ?? null);
-    }
-
-    private function botValue(string $key): mixed
-    {
-        return $this->payload()[$key] ?? null;
+        return '';
     }
 
     /**
@@ -512,17 +392,6 @@ class PanelSettingsService
         return $ids;
     }
 
-    /**
-     * A panel value is ignored when the seller left it blank, so a blank field
-     * never overrides a local setting.
-     */
-    private function pick(mixed $value): string
-    {
-        $string = $this->string($value);
-
-        return $string === 'null' ? '' : $string;
-    }
-
     private function string(mixed $value): string
     {
         if (is_int($value) || is_float($value)) {
@@ -533,7 +402,9 @@ class PanelSettingsService
             return '';
         }
 
-        return trim($value);
+        $value = trim($value);
+
+        return $value === 'null' ? '' : $value;
     }
 
     private function stripAt(string $value): string

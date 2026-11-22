@@ -51,7 +51,6 @@ class ReceiptPaymentTest extends TestCase
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.card.number' => '6037-9999-0000-0000',
             'connectix_bot.card.name' => 'Acme Corp',
             'connectix_bot.bank.name' => null,
@@ -95,15 +94,15 @@ class ReceiptPaymentTest extends TestCase
         ];
 
         Http::fake(array_merge([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
-            'https://api.connectix.vip/v1/seller/clients/add-plan' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response([
                 'client' => $this->clientPayload(),
             ], 200),
-            'https://api.connectix.vip/v1/seller/clients?username=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients?username=*' => Http::response([
                 'clients' => ['data' => [$this->clientPayload()]],
             ], 200),
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response($catalogue, 200),
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response($catalogue, 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
             'https://t.me/*' => Http::response('<html></html>', 200),
         ], $overrides));
@@ -130,7 +129,7 @@ class ReceiptPaymentTest extends TestCase
     private function fakeCoupons(array $coupons): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans/coupons' => Http::response(['coupons' => $coupons], 200),
+            'https://seller-api.connectix.vip/externel/v1/coupons' => Http::response(['coupons' => $coupons], 200),
         ]);
     }
 

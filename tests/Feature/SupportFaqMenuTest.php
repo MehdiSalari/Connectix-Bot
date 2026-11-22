@@ -31,7 +31,6 @@ class SupportFaqMenuTest extends TestCase
             'connectix_bot.connectix.token' => 'panel-token',
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.support_telegram' => 'acme_support',
             'connectix_bot.messages' => [
                 'contact_support' => 'برای ارتباط با پشتیبانی پیام بدهید.',

@@ -30,7 +30,6 @@ class AdminGuideTest extends TestCase
 
         config([
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.guides.path' => $this->tmpPath.'/guide',
             'connectix_bot.guides.custom_path' => $this->tmpPath.'/guide/custom',
         ]);

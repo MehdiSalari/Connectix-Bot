@@ -14,8 +14,8 @@ use Illuminate\Support\Facades\Log;
 /**
  * Reconcile the local `users` and `clients` tables with the seller panel.
  *
- * Port of `update/clients_update.php`, which paginated `/v1/seller`, fetched
- * every client with `/v1/seller/clients/show` and upserted the two local rows
+ * Port of `update/clients_update.php`, which paginated `GET clients`, fetched
+ * every client with `GET clients/show` and upserted the two local rows
  * in one transaction each. The pagination, the per-client transaction and the
  * "skip a client whose detail cannot be read" rule are kept.
  *

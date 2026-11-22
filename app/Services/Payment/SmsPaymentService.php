@@ -78,9 +78,8 @@ class SmsPaymentService
      */
     public function noticeRecipient(): ?string
     {
-        // Resolved through the same service every other admin check uses, so
-        // administrators who exist only in the seller panel receive the notice
-        // too - the config array alone only ever saw local overrides.
+        // Resolved through the same local settings service every other admin
+        // check uses, including admin-page overrides.
         $ids = $this->settings->adminIds();
 
         return $ids === [] ? null : (string) $ids[0];

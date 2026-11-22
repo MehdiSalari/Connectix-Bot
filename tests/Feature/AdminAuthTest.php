@@ -30,12 +30,11 @@ class AdminAuthTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.active' => true,
             'connectix_bot.test_enabled' => true,
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -51,7 +50,7 @@ class AdminAuthTest extends TestCase
     private function fakeSellerData(array $seller = ['id' => 7]): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-data' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response([
                 'data' => ['seller' => $seller],
             ], 200),
         ]);
@@ -205,7 +204,9 @@ class AdminAuthTest extends TestCase
     {
         $admin = $this->makeAdmin();
 
-        $this->fakeSellerData([]);
+        Http::fake([
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response(['message' => 'unauthorized'], 401),
+        ]);
 
         $this->withCookie('token', $admin->token)
             ->get(route('admin.login'))

@@ -50,7 +50,6 @@ class GuideAndDownloadMenuTest extends TestCase
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => [],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.telegram_app_username' => 'connectixapp',
             'connectix_bot.bank.name' => null,
         ]);

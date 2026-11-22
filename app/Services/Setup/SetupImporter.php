@@ -7,7 +7,6 @@ namespace App\Services\Setup;
 use App\Enums\SetupStep;
 use App\Services\Migration\LegacyImportService;
 use App\Services\Sync\ClientSyncService;
-use App\Services\Sync\WalletSyncService;
 use App\Support\LogRedaction;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -87,7 +86,8 @@ final class SetupImporter
     }
 
     /**
-     * Read the whole seller panel: every page of clients, then the wallets.
+     * Read the whole seller panel: every page of clients. v8 Seller External
+     * API does not expose the legacy Telegram wallet/transaction endpoints.
      *
      * @return array{ok: bool, status?: string, message?: string, report?: array<mixed>, log?: string, error?: string}
      */
@@ -113,8 +113,8 @@ final class SetupImporter
 
         try {
             // The whole panel, every page: legacy setup.php looped until the panel
-            // had no more rows, and the daily sync job after install does the same.
-            // The percentage tracks the client count (0 -> 90), wallets close it.
+            // had no more rows. v8 no longer imports the separate Telegram wallet
+            // ledger because the Seller External API has no such endpoint.
             $clients = app(ClientSyncService::class)->sync($writer, 0, function (array $stats): void {
                 $total = (int) ($stats['total'] ?? 0);
 
@@ -130,14 +130,10 @@ final class SetupImporter
                 );
             });
 
-            ImportProgress::update(
-                95,
-                'خواندن کیف پول‌ها از پنل',
-                processed: $clients['processed'],
-                total: $clients['total'] > 0 ? $clients['total'] : $clients['processed'],
-            );
-
-            $wallets = app(WalletSyncService::class)->sync($writer);
+            $wallets = [
+                'supported' => false,
+                'reason' => 'Seller External API v8 does not expose legacy Telegram wallets or transaction history.',
+            ];
         } catch (Throwable $e) {
             Log::error('The installer could not sync from the seller panel.', ['detail' => LogRedaction::mask($e->getMessage())]);
             $this->store->markFailed(SetupStep::Import->value, $this->safe($e));

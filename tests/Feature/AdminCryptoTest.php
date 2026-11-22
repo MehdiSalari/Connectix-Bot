@@ -26,7 +26,6 @@ class AdminCryptoTest extends TestCase
 
         config([
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();

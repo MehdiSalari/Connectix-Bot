@@ -39,11 +39,10 @@ class AdminPanelTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             // Pinned so the seller-panel deep link does not depend on .env.
             'connectix_bot.connectix.panel_url' => 'https://seller.connectix.vip',
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.broadcast.delay_us' => 0,
         ]);
 
@@ -326,7 +325,7 @@ class AdminPanelTest extends TestCase
         $payment = $this->makePayment($user, ['client_id' => 'uuid-9']);
 
         Http::fake([
-            'api.connectix.vip/v1/seller/clients/show*' => Http::response([
+            'seller-api.connectix.vip/externel/v1/clients/show*' => Http::response([
                 'client' => [
                     'id' => 'uuid-9',
                     'name' => 'soosan hoseini',
@@ -402,7 +401,7 @@ class AdminPanelTest extends TestCase
     private function fakePlansCatalogue(): void
     {
         Http::fake([
-            'api.connectix.vip/v1/seller/seller-plans*' => Http::response([
+            'seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'seller_plan_group' => [[
                     'name' => 'Premium',
                     'seller_plans' => [[
@@ -760,7 +759,7 @@ class AdminPanelTest extends TestCase
         ]);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/show*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/show*' => Http::response([
                 'client' => [
                     'id' => 'uuid-1',
                     'username' => 'ali-user',
@@ -928,7 +927,7 @@ class AdminPanelTest extends TestCase
         Client::query()->create(['id' => 'uuid-del', 'username' => 'gone', 'chat_id' => '553']);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/delete' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/delete' => Http::response(['ok' => true], 200),
         ]);
 
         // The delete lives twice on the page the admin actually uses: as a row
@@ -958,7 +957,7 @@ class AdminPanelTest extends TestCase
         Client::query()->create(['id' => 'uuid-keep', 'username' => 'kept', 'chat_id' => '553']);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/delete' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/delete' => Http::response([
                 'message' => 'This action is unauthorized.',
             ], 403),
         ]);

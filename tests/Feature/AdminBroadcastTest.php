@@ -31,7 +31,6 @@ class AdminBroadcastTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.broadcast.delay_us' => 0,
         ]);
 

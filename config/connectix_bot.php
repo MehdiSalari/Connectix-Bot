@@ -22,10 +22,9 @@ return [
     | Application identity
     |--------------------------------------------------------------------------
     |
-    | Whitelabel branding. `app_name` is intentionally empty by default: the
-    | real name is resolved from the seller panel at runtime by
-    | PanelSettingsService, so the same build can be installed by any reseller
-    | and show their own brand. Set a value here only to pin the name locally.
+    | Whitelabel branding is local in v8. Set app_name here or through the
+    | installation/admin settings UI; the Seller External API has no bot-config
+    | endpoint from which branding can be fetched.
     |
     */
 
@@ -48,9 +47,10 @@ return [
     | Connectix seller panel API
     |--------------------------------------------------------------------------
     |
-    | The legacy application talks to https://api.connectix.vip/v1/seller/*
-    | using a static bearer token. Verification of the peer certificate is
-    | enabled by default; it was disabled in legacy for no good reason.
+    | admins-clean v8 talks to the Seller External API at
+    | https://seller-api.connectix.vip/externel/v1 using a seller API token.
+    | Seller email/password login and remote Telegram bot configuration are
+    | not part of this API. TLS verification remains enabled by default.
     |
     | get_attempts: how many times an idempotent GET is sent before a
     | transport failure is given up on (one live order was lost to a single
@@ -60,7 +60,7 @@ return [
     */
 
     'connectix' => [
-        'base_url' => env('CONNECTIX_API_BASE_URL', 'https://api.connectix.vip'),
+        'base_url' => env('CONNECTIX_API_BASE_URL', 'https://seller-api.connectix.vip/externel/v1'),
         'token' => env('CONNECTIX_PANEL_TOKEN'),
         'panel_url' => env('CONNECTIX_PANEL_URL', 'https://seller.connectix.vip'),
         'timeout' => (int) env('CONNECTIX_API_TIMEOUT', 30),
@@ -88,10 +88,8 @@ return [
     | Telegram accounts
     |--------------------------------------------------------------------------
     |
-    | `admin_ids` is an explicit local override. When it is empty,
-    | PanelSettingsService falls back to the administrators configured in the
-    | seller panel, mirroring legacy `setup.php` (admin_id, admin_id_2,
-    | admin_id_3).
+    | `admin_ids` is the local administrator list. v8 bot settings are local;
+    | no remote seller-panel administrator fallback is available.
     |
     */
 
@@ -109,23 +107,14 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Panel-provided branding
+    | Local branding
     |--------------------------------------------------------------------------
     |
-    | The legacy installer called GET /v1/seller/telegram-bot once and wrote
-    | the response to setup/bot_config.json, so a reseller's own app name,
-    | support handles, channel and card details survived the installation and
-    | the rest of the code read that static file. PanelSettingsService
-    | reproduces that behaviour with a cache instead of a JSON file.
-    |
-    | Set `enabled` to false to pin every value to the local environment.
+    | v8 stores app name, support handles, channel and card details locally in
+    | setup/bot_config.json. Laravel maps those values to local environment
+    | settings and the admin override table.
     |
     */
-
-    'panel' => [
-        'enabled' => (bool) env('CONNECTIX_BOT_PANEL_ENABLED', true),
-        'cache_ttl' => (int) env('CONNECTIX_BOT_PANEL_CACHE_TTL', 900),
-    ],
 
     /*
     |--------------------------------------------------------------------------
@@ -239,11 +228,8 @@ return [
     | Bot messages
     |--------------------------------------------------------------------------
     |
-    | The four `telegramMessages` texts returned by GET
-    | /v1/seller/telegram-bot, keyed as in legacy `setup/bot_config.json`.
-    | Values here are local overrides: leave them empty to serve whatever the
-    | seller panel provides, and MessageFactory falls back to the hardcoded
-    | legacy defaults only when the panel has nothing to offer.
+    | Local message text values from the v8 bot configuration. Empty values
+    | fall back to the built-in legacy copy.
     |
     */
 

@@ -27,10 +27,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        // The guard is built from the resolved settings so an install that only
-        // configured its administrators in the seller panel still recognises
-        // them. Bound here because the guard has a constructor the container
-        // cannot satisfy on its own.
+        // Build the guard from local environment/admin overrides. Bound here
+        // because the guard has a constructor the container cannot satisfy on
+        // its own.
         $this->app->singleton(AdminGuard::class, static fn ($app): AdminGuard => AdminGuard::fromSettings(
             $app->make(PanelSettingsService::class)
         ));

@@ -36,12 +36,11 @@ class GatewayPaymentFlowTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.connectix.panel_url' => 'https://seller.connectix.vip',
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
         Http::preventStrayRequests();
     }
@@ -173,7 +172,7 @@ class GatewayPaymentFlowTest extends TestCase
         $this->makeUser();
         $service = $this->app->make(OnlineGatewayService::class);
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [[
                     'name' => 'default',
@@ -330,7 +329,7 @@ class GatewayPaymentFlowTest extends TestCase
         $this->makeUser();
         $service = $this->app->make(OnlineGatewayService::class);
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [[
                     'name' => 'default',
@@ -370,7 +369,7 @@ class GatewayPaymentFlowTest extends TestCase
         $service = $this->app->make(OnlineGatewayService::class);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [[
                     'name' => 'default',
@@ -387,8 +386,8 @@ class GatewayPaymentFlowTest extends TestCase
             'https://id.zarinpal.com/pg/v4/PaymentVerify' => Http::response([
                 'data' => ['code' => 100, 'ref_id' => 'purchase-ref-123'],
             ], 200),
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['client_id' => 'client-uuid-11'], 200),
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'client-uuid-11'], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'client-uuid-11',
                     'username' => 'buyer-user',

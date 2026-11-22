@@ -312,8 +312,7 @@ class InstallationService
         $appName = (string) config('connectix_bot.app_name');
 
         if ($appName === '') {
-            // The panel is the authority for the name, exactly as it was for the
-            // bot_config.json legacy wrote at install time.
+            // The local settings service resolves environment and admin overrides.
             $appName = (string) $this->safe(fn (): string => $this->settings->appName(), '');
         }
 
@@ -342,9 +341,9 @@ class InstallationService
             $this->check(
                 'connectix.token',
                 'توکن پنل Connectix',
-                $panelToken !== '',
                 true,
-                $panelToken === '' ? 'CONNECTIX_PANEL_TOKEN تنظیم نشده است' : 'تنظیم شده است',
+                false,
+                $panelToken === '' ? 'اختیاری؛ برای Seller External API توکن را وارد کنید' : 'توکن تنظیم شده است',
             ),
             $this->check(
                 'admin.account',
@@ -361,7 +360,7 @@ class InstallationService
                 $appName !== '',
                 false,
                 $appName === ''
-                    ? 'پنل هنوز نامی برای ربات برنگردانده است'
+                    ? 'نام محلی ربات تنظیم نشده است'
                     : $appName,
             ),
         ];
@@ -389,19 +388,22 @@ class InstallationService
 
         $webhook = $this->webhookProbe();
 
-        $panel = $this->probe(function (): array {
-            $accepted = $this->connectix->verifySellerToken((string) config('connectix_bot.connectix.token'));
+        $panelToken = trim((string) config('connectix_bot.connectix.token'));
+        $panel = $panelToken === ''
+            ? ['ok' => true, 'message' => 'اختیاری؛ اتصال محلی بدون Seller API']
+            : $this->probe(function () use ($panelToken): array {
+                $accepted = $this->connectix->verifySellerToken($panelToken);
 
-            return [
-                'ok' => $accepted,
-                'message' => $accepted ? 'توکن فروشنده پذیرفته شد' : 'پنل این توکن را نپذیرفت',
-            ];
-        }, 'CONNECTIX_PANEL_TOKEN');
+                return [
+                    'ok' => $accepted,
+                    'message' => $accepted ? 'توکن Seller API پذیرفته شد' : 'پنل این توکن را نپذیرفت',
+                ];
+            }, 'CONNECTIX_PANEL_TOKEN');
 
         return [
             $this->check('telegram.api', 'ارتباط با Telegram', $bot['ok'], true, $bot['message']),
             $this->check('telegram.webhook.api', 'webhook ثبت‌شده در تلگرام', $webhook['ok'], true, $webhook['message']),
-            $this->check('connectix.api', 'ارتباط با پنل Connectix', $panel['ok'], true, $panel['message']),
+            $this->check('connectix.api', 'ارتباط با Seller API', $panel['ok'], false, $panel['message']),
         ];
     }
 

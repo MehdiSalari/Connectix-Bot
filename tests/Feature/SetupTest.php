@@ -372,18 +372,14 @@ class SetupTest extends TestCase
     }
 
     #[Test]
-    public function the_connectix_step_logs_in_and_stores_the_token(): void
+    public function the_connectix_step_accepts_a_direct_v8_token_and_stores_it(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/auth/login' => Http::response(['token' => 'panel-token'], 200),
-            'https://api.connectix.vip/v1/seller/seller-data' => Http::response([
-                'data' => ['seller' => ['id' => 7]],
-            ], 200),
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response(['balance' => 50000], 200),
         ]);
 
         $this->post('/setup/connectix', [
-            'email' => 'seller@connectix.vip',
-            'password' => 'a-password',
+            'token' => 'panel-token',
         ])->assertRedirect('/setup/telegram');
 
         $this->assertSame('panel-token', config('connectix_bot.connectix.token'));
@@ -391,15 +387,14 @@ class SetupTest extends TestCase
     }
 
     #[Test]
-    public function invalid_connectix_credentials_are_not_stored(): void
+    public function an_invalid_v8_seller_api_token_is_not_stored(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/auth/login' => Http::response(['message' => 'unauthorized'], 401),
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response(['message' => 'unauthorized'], 401),
         ]);
 
         $this->post('/setup/connectix', [
-            'email' => 'seller@connectix.vip',
-            'password' => 'wrong',
+            'token' => 'invalid-token',
         ])->assertSessionHasErrors('connectix');
 
         $this->assertNull(config('connectix_bot.connectix.token'));
@@ -558,21 +553,10 @@ class SetupTest extends TestCase
     }
 
     #[Test]
-    public function the_bot_configuration_step_reads_the_panel_and_pins_local_values(): void
+    public function the_bot_configuration_step_uses_local_values_without_remote_panel_fetch(): void
     {
         $this->configureApplication();
         $this->actingAsOwner();
-
-        Http::fake([
-            'https://api.connectix.vip/v1/seller/telegram-bot' => Http::response([
-                'bot' => ['app_name' => 'Acme VPN', 'support_telegram' => '@acme'],
-                'telegram_messages' => [],
-            ], 200),
-        ]);
-
-        $this->post('/setup/bot-config', ['action' => 'fetch'])
-            ->assertRedirect('/setup/bot-config')
-            ->assertSessionHas('status');
 
         $this->post('/setup/bot-config', [
             'action' => 'save',
@@ -582,6 +566,7 @@ class SetupTest extends TestCase
 
         $this->assertSame('My Own Brand', config('connectix_bot.app_name'));
         $this->assertSame('My Own Brand', DB::table('panel_settings')->where('setting_key', 'app_name')->value('setting_value'));
+        Http::assertNothingSent();
     }
 
     #[Test]
@@ -602,24 +587,21 @@ class SetupTest extends TestCase
     // -----------------------------------------------------------------
 
     #[Test]
-    public function completion_is_refused_while_a_critical_check_fails(): void
+    public function a_seller_api_outage_does_not_block_a_local_installation(): void
     {
         $this->configureApplication();
         $this->actingAsOwner();
         $this->fakeTelegram();
 
-        // A panel that rejects the token is exactly the "invalid Connectix
-        // credentials" case from the specification's list.
         Http::fake([
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['username' => 'bot']], 200),
-            'https://api.connectix.vip/v1/seller/seller-data' => Http::response(['message' => 'nope'], 403),
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response(['message' => 'nope'], 403),
         ]);
 
         $this->post('/setup/complete')
-            ->assertOk()
-            ->assertSee('نصب کامل اعلام نشد');
+            ->assertRedirect('/setup/done');
 
-        $this->assertNotSame(SetupState::Configured, app(SetupStateStore::class)->state());
+        $this->assertSame(SetupState::Configured, app(SetupStateStore::class)->state());
     }
 
     #[Test]
@@ -640,8 +622,8 @@ class SetupTest extends TestCase
                     'status' => 'registered',
                 ],
             ], 200),
-            'https://api.connectix.vip/v1/seller/seller-data' => Http::response([
-                'data' => ['seller' => ['id' => 1]],
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response([
+                'balance' => 1000,
             ], 200),
         ]);
 
@@ -791,7 +773,7 @@ class SetupTest extends TestCase
             $qs = [];
             parse_str((string) parse_url($url, PHP_URL_QUERY), $qs);
 
-            if (str_contains($url, '/v1/seller/clients/show')) {
+            if (str_contains($url, '/clients/show')) {
                 $id = (int) ($qs['id'] ?? 0);
 
                 return Http::response([
@@ -807,7 +789,7 @@ class SetupTest extends TestCase
                 ], 200);
             }
 
-            if (str_contains($url, '/v1/seller/clients')) {
+            if (str_contains($url, '/clients')) {
                 $page = max(1, (int) ($qs['page'] ?? 1));
                 $rows = [];
 
@@ -833,7 +815,7 @@ class SetupTest extends TestCase
                         'last_page' => 12,
                         'total' => 240,
                         'next_page_url' => $page < 12
-                            ? 'https://api.connectix.vip/v1/seller/clients?page='.($page + 1)
+                            ? 'https://seller-api.connectix.vip/externel/v1/clients?page='.($page + 1)
                             : null,
                     ],
                 ], 200);
@@ -876,7 +858,7 @@ class SetupTest extends TestCase
             $qs = [];
             parse_str((string) parse_url($url, PHP_URL_QUERY), $qs);
 
-            if (str_contains($url, '/v1/seller/clients/show')) {
+            if (str_contains($url, '/clients/show')) {
                 $id = (int) ($qs['id'] ?? 0);
 
                 return Http::response([
@@ -892,7 +874,7 @@ class SetupTest extends TestCase
                 ], 200);
             }
 
-            if (str_contains($url, '/v1/seller/clients')) {
+            if (str_contains($url, '/clients')) {
                 return Http::response([
                     'clients' => [
                         'data' => [
@@ -1010,7 +992,7 @@ class SetupTest extends TestCase
         Http::fake(function ($request) {
             $url = $request->url();
 
-            if (str_contains($url, '/v1/seller/clients/show')) {
+            if (str_contains($url, '/clients/show')) {
                 $qs = [];
                 parse_str((string) parse_url($url, PHP_URL_QUERY), $qs);
                 $id = (int) ($qs['id'] ?? 0);
@@ -1028,7 +1010,7 @@ class SetupTest extends TestCase
                 ], 200);
             }
 
-            if (str_contains($url, '/v1/seller/clients')) {
+            if (str_contains($url, '/clients')) {
                 return Http::response([
                     'clients' => [
                         'data' => [
@@ -1081,7 +1063,7 @@ class SetupTest extends TestCase
         ImportProgress::start('panel', 'خواندن مشتریان از پنل');
         ImportProgress::finish('خواندن اطلاعات از پنل تمام شد.', [
             'clients' => ['processed' => 7, 'total' => 7],
-            'wallets' => ['processed' => 3, 'total' => 3],
+            'wallets' => ['supported' => false, 'reason' => 'Seller External API v8 does not expose legacy Telegram wallets.'],
         ]);
 
         $this->get('/setup/import')

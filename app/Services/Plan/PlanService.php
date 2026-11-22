@@ -65,7 +65,7 @@ class PlanService
     // -----------------------------------------------------------------
 
     /**
-     * Raw payload of `/v1/seller/seller-plans`.
+     * Normalized v8 Seller External API payload from `GET plans` + `GET plans/options`.
      *
      * @return array<string, mixed>|null Null when the panel cannot be reached.
      */

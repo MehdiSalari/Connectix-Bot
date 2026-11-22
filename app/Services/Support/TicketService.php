@@ -971,7 +971,7 @@ class TicketService
         ]);
     }
 
-    /** The administrator chat ids: config first, then the seller panel. */
+    /** The administrator chat ids from local config and admin overrides. */
     private function adminIds(): array
     {
         $ids = array_values(array_filter(array_map(strval(...), (array) config('connectix_bot.admin_ids', []))));

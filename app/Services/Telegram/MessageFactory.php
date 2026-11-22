@@ -9,11 +9,10 @@ use App\Services\Panel\PanelSettingsService;
 /**
  * The text of every bot message. Port of the legacy `message()` helper.
  *
- * The four texts a reseller can edit in the seller panel
+ * The four texts a reseller can edit in local bot configuration
  * (welcome/support/FAQ/test created) are read through
- * {@see PanelSettingsService}, so a local override wins, then the panel, and
- * only then the literal default below. Everything else was hardcoded in legacy
- * and stays hardcoded here.
+ * {@see PanelSettingsService}; local configuration/overrides win before the
+ * literal default below. Everything else was hardcoded in legacy and stays so.
  *
  * Strings are written exactly as legacy produced them, whitespace included:
  * a few carry a trailing space or a doubled space that users see.

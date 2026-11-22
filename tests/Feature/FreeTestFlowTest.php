@@ -42,7 +42,6 @@ class FreeTestFlowTest extends TestCase
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => [],
             'connectix_bot.messages' => ['free_test_account_created' => 'اکانت تست شما با موفقیت ایجاد شد.'],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.bank.name' => null,
             'connectix_bot.wallet.minimum_deposit' => 10000,
         ]);
@@ -63,8 +62,8 @@ class FreeTestFlowTest extends TestCase
     private function fakePanel(array $overrides = []): void
     {
         Http::fake(array_merge([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['client_id' => 'trial-uuid'], 200),
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'trial-uuid'], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'trial-uuid',
                     'username' => 'trial-user',
@@ -78,7 +77,7 @@ class FreeTestFlowTest extends TestCase
                     ]],
                 ],
             ], 200),
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default'], ['name' => 'Economic']],
                 'seller_plan_group' => [
                     [
@@ -198,7 +197,11 @@ class FreeTestFlowTest extends TestCase
     {
         return $this->recorded()
             ->filter(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), 'clients/store'))
-            ->map(fn ($request) => (string) $request['plan_id'])
+            ->map(function ($request): string {
+                preg_match('/name="plan_id"\r\n\r\n([^\r\n]+)/', $request->body(), $matches);
+
+                return (string) ($matches[1] ?? '');
+            })
             ->values()
             ->all();
     }
@@ -240,7 +243,7 @@ class FreeTestFlowTest extends TestCase
     public function test_the_trial_menu_alerts_when_there_are_no_free_plans(): void
     {
         $this->fakePanel([
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [],
             ], 200),
@@ -338,7 +341,7 @@ class FreeTestFlowTest extends TestCase
     public function test_a_failed_panel_create_is_reported(): void
     {
         $this->fakePanel([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['error' => 'boom'], 500),
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['error' => 'boom'], 500),
         ]);
 
         $this->handle('getTest_default', $this->makeUser());
@@ -350,7 +353,7 @@ class FreeTestFlowTest extends TestCase
     public function test_a_client_without_an_id_is_reported(): void
     {
         $this->fakePanel([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['ok' => true], 200),
         ]);
 
         $this->handle('getTest_default', $this->makeUser());
@@ -414,7 +417,7 @@ class FreeTestFlowTest extends TestCase
     public function test_a_failed_panel_read_consumes_the_trial_without_storing_a_client(): void
     {
         $this->fakePanel([
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response(
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response(
                 ['message' => 'server error'],
                 500,
             ),

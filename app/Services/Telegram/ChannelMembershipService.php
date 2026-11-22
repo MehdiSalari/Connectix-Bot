@@ -17,8 +17,7 @@ use Illuminate\Support\Facades\Log;
  * per keystroke, and a transport failure is treated as "joined" so a Telegram
  * outage cannot lock every user out of the bot.
  *
- * The channel id comes from the resolved settings, so an installation that
- * only configured it in the seller panel still enforces membership.
+ * The channel id comes from local resolved settings.
  */
 class ChannelMembershipService
 {

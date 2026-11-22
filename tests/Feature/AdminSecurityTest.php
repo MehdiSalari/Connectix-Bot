@@ -34,9 +34,8 @@ class AdminSecurityTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -386,7 +385,7 @@ class AdminSecurityTest extends TestCase
         [$admin] = $this->makeTwoFactorAdmin();
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-data' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/seller/balance' => Http::response([
                 'data' => ['seller' => ['id' => 7]],
             ], 200),
         ]);

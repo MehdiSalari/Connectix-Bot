@@ -39,7 +39,6 @@ class AccountMenuTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -47,7 +46,7 @@ class AccountMenuTest extends TestCase
         $this->panelClient = $this->clientPayload();
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => fn () => Http::response(['client' => $this->panelClient], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => fn () => Http::response(['client' => $this->panelClient], 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
             'https://t.me/*' => Http::response('<html></html>', 200),
         ]);
@@ -160,7 +159,8 @@ class AccountMenuTest extends TestCase
         $this->assertStringContainsString('pass1234', $text);
         $this->assertStringContainsString('https://sub.example/abc', $text);
         $this->assertStringContainsString('🎯 <b>اشتراک فعال فعلی</b>', $text);
-        $this->assertStringContainsString('1404/07/07', $text);
+        // v8 Seller API normalizes dates to the Gregorian-style dash format.
+        $this->assertStringContainsString('1404-07-07', $text);
         $this->assertStringContainsString('⏳ <b>اشتراک‌های رزرو شده (در صف فعال‌سازی)</b>', $text);
         $this->assertStringContainsString('+3 روز هدیه', $text);
 

@@ -15,9 +15,8 @@ use Tests\TestCase;
 
 /**
  * The bot configuration page: the settings form writes local overrides (the
- * database equivalent of setup/bot_config.json), mirrors branding to the
- * seller panel, and re-registers the Telegram webhook - exactly as the legacy
- * root index.php did.
+ * database equivalent of setup/bot_config.json) and re-registers the Telegram
+ * webhook. v8 does not provide a remote seller bot-settings endpoint.
  */
 class AdminSettingsTest extends TestCase
 {
@@ -32,7 +31,7 @@ class AdminSettingsTest extends TestCase
             'connectix_bot.telegram.webhook_url' => '',
             'connectix_bot.telegram.webhook_secret' => '',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.app_name' => '',
             'connectix_bot.support_telegram' => '',
             'connectix_bot.channel_telegram' => '',
@@ -41,7 +40,6 @@ class AdminSettingsTest extends TestCase
             'connectix_bot.card.name' => '',
             'connectix_bot.bank.name' => '',
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -165,26 +163,14 @@ class AdminSettingsTest extends TestCase
         $this->assertDatabaseMissing('panel_settings', ['setting_key' => 'force_channel_join']);
     }
 
-    public function test_the_save_is_mirrored_to_the_seller_panel_with_webhook(): void
+    public function test_the_save_stays_local_and_re_registers_the_webhook(): void
     {
         config([
-            'connectix_bot.panel.enabled' => true,
             'connectix_bot.telegram.webhook_url' => 'https://bot.example.test/telegram/webhook',
             'connectix_bot.telegram.webhook_secret' => 'wh-secret',
         ]);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/telegram-bot*' => Http::response([
-                'bot' => [
-                    'token' => 't0',
-                    'is_enabled' => true,
-                    'is_90_percent_plan_notifications_enabled' => true,
-                    'is_expired_plan_notifications_enabled' => true,
-                    'sell_mode' => 'whitelabel',
-                ],
-                'telegramMessages' => [],
-            ], 200),
-            'https://api.connectix.vip/v1/seller/telegram-bot/update-bot*' => Http::response(['status' => 'ok'], 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
         ]);
 
@@ -192,28 +178,23 @@ class AdminSettingsTest extends TestCase
             ->post(route('admin.settings.update'), $this->settingsPayload())
             ->assertRedirect();
 
-        Http::assertSent(fn ($request) => $request->url() === 'https://api.connectix.vip/v1/seller/telegram-bot/update-bot'
-            && $request['app_name'] === 'Nord VPN'
-            && $request['channel_telegram'] === '@channel'
-            && $request['admin_id_2'] === null);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'seller-api.connectix.vip'));
 
         Http::assertSent(fn ($request) => str_contains($request->url(), 'api.telegram.org/bot')
             && $request['secret_token'] === 'wh-secret');
     }
 
-    public function test_a_panel_failure_keeps_the_local_save_and_flags_it(): void
+    public function test_saving_local_branding_does_not_call_an_unsupported_panel_endpoint(): void
     {
-        config(['connectix_bot.panel.enabled' => true]);
 
-        Http::fake([
-            'https://api.connectix.vip/v1/seller/telegram-bot*' => Http::response(['error' => 'down'], 500),
-        ]);
+        Http::preventStrayRequests();
 
         $this->actingAs($this->makeAdmin(), 'admin')
             ->post(route('admin.settings.update'), $this->settingsPayload())
             ->assertRedirect()
-            ->assertSessionHas('warning');
+            ->assertSessionHas('success');
 
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'app_name', 'setting_value' => 'Nord VPN']);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'seller-api.connectix.vip'));
     }
 }

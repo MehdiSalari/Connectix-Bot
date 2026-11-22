@@ -237,8 +237,8 @@
                 // polling: if writes resume the message is painted over by the
                 // next response, and a run that finishes while this message is up
                 // still navigates to its report. Stopping here would strand the
-                // page on a frozen box forever (the wallets phase alone is silent
-                // for ~20s while one API call runs).
+                // page on a frozen box forever (a large client-detail request can
+                // be quiet for a while while the Seller API responds).
                 unlock();
                 phaseEl.textContent = 'گزارش پیشرفت قطع شد؛ اگر ایمپورت ادامه دارد دکمه را دوباره بزنید.';
             }

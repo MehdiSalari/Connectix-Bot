@@ -50,7 +50,6 @@ class EndToEndPurchaseTest extends TestCase
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => [(string) self::ADMIN],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.card.number' => '6037-9999-0000-0000',
             'connectix_bot.card.name' => 'Acme Corp',
             'connectix_bot.bank.name' => null,
@@ -68,9 +67,9 @@ class EndToEndPurchaseTest extends TestCase
     private function fakePanel(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
-            'https://api.connectix.vip/v1/seller/clients/add-plan' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'new-client-uuid',
                     'username' => 'acme-user',
@@ -84,7 +83,7 @@ class EndToEndPurchaseTest extends TestCase
                     ]],
                 ],
             ], 200),
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [
                     [

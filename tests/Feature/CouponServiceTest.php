@@ -23,7 +23,7 @@ class CouponServiceTest extends TestCase
         parent::setUp();
 
         config([
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.test',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.test/externel/v1',
             'connectix_bot.connectix.token' => 'panel-token',
         ]);
 
@@ -36,7 +36,7 @@ class CouponServiceTest extends TestCase
     private function fakeCoupons(array $coupons): void
     {
         Http::fake([
-            'api.connectix.test/v1/seller/seller-plans/coupons' => Http::response(['coupons' => $coupons], 200),
+            'seller-api.connectix.test/externel/v1/coupons' => Http::response(['coupons' => $coupons], 200),
         ]);
     }
 
@@ -74,7 +74,7 @@ class CouponServiceTest extends TestCase
     public function test_a_blank_code_never_reaches_the_panel(): void
     {
         Http::fake([
-            'api.connectix.test/*' => Http::response(['coupons' => []], 200),
+            'seller-api.connectix.test/externel/v1/*' => Http::response(['coupons' => []], 200),
         ]);
 
         $this->assertSame(CouponService::ERROR_INVALID, $this->coupons->rejectionReason('   '));
@@ -270,7 +270,7 @@ class CouponServiceTest extends TestCase
     public function test_a_panel_outage_does_not_claim_the_code_is_wrong(): void
     {
         Http::fake([
-            'api.connectix.test/*' => Http::response(['message' => 'server error'], 500),
+            'seller-api.connectix.test/externel/v1/*' => Http::response(['message' => 'server error'], 500),
         ]);
 
         // Deliberately not ERROR_INVALID: the panel being down says nothing
@@ -281,7 +281,7 @@ class CouponServiceTest extends TestCase
     public function test_find_by_code_still_surfaces_a_panel_failure(): void
     {
         Http::fake([
-            'api.connectix.test/*' => Http::response(['message' => 'server error'], 500),
+            'seller-api.connectix.test/externel/v1/*' => Http::response(['message' => 'server error'], 500),
         ]);
 
         // The low level lookup stays honest; only the flow level method

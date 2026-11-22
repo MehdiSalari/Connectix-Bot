@@ -193,52 +193,45 @@ class SetupWizardController extends Controller
     // -----------------------------------------------------------------
 
     /**
-     * Port of legacy `getPanelToken()`, then a real authentication test against
-     * the seller endpoint. A token that cannot be verified is not written.
+     * v8 no longer performs seller email/password login. A token may be entered
+     * when this installation uses the Connectix Seller API; it is optional for
+     * local panel deployments and is verified before being written.
      */
     public function connectix(Request $request): RedirectResponse
     {
         $data = $request->validate([
-            'email' => ['nullable', 'email', 'max:190'],
-            'password' => ['nullable', 'string'],
             'token' => ['nullable', 'string', 'max:400'],
-            'base_url' => ['nullable', 'url', 'max:255'],
         ]);
 
         $token = trim((string) ($data['token'] ?? ''));
 
         try {
-            if ($token === '') {
-                $token = $this->connectix->login(
-                    (string) ($data['email'] ?? ''),
-                    (string) ($data['password'] ?? ''),
-                );
-            }
-
-            if (! $this->connectix->verifySellerToken($token)) {
+            if ($token !== '' && ! $this->connectix->verifySellerToken($token)) {
                 throw new \RuntimeException('The panel did not accept this token.');
             }
         } catch (Throwable $e) {
             $this->store->markFailed(SetupStep::Connectix->value, $this->safeMessage($e));
 
-            // The message describes the failure, never the credential: a failed
-            // login from Connectix can echo the submitted address.
+            // The message describes the failure, never the submitted token.
             return redirect()->route('setup.show', ['step' => SetupStep::Connectix->value])
-                ->withErrors(['connectix' => 'اتصال به پنل برقرار نشد: '.$this->safeMessage($e)]);
+                ->withErrors(['connectix' => 'اعتبارسنجی Seller API ناموفق بود: '.$this->safeMessage($e)]);
         }
 
         $this->store->markStarted(SetupStep::Connectix->value);
 
-        $values = ['CONNECTIX_PANEL_TOKEN' => $token];
-
-        if (filled($data['base_url'] ?? null)) {
-            $values['CONNECTIX_API_BASE_URL'] = (string) $data['base_url'];
+        $values = [];
+        if ($token !== '') {
+            $values['CONNECTIX_PANEL_TOKEN'] = $token;
         }
 
-        $this->env->set($values)->apply();
+        if ($values !== []) {
+            $this->env->set($values)->apply();
+        }
 
         return redirect()->route('setup.show', ['step' => SetupStep::Telegram->value])
-            ->with('status', 'اتصال به پنل Connectix برقرار شد.');
+            ->with('status', $token === ''
+                ? 'نصب بدون Seller API ادامه می‌یابد؛ در صورت نیاز می‌توانید بعداً توکن را تنظیم کنید.'
+                : 'اتصال به Seller API نسخه ۸ برقرار شد.');
     }
 
     // -----------------------------------------------------------------
@@ -403,8 +396,7 @@ class SetupWizardController extends Controller
         // themselves.
         Auth::guard('admin')->login($admin);
 
-        // Legacy kept the admin chat id in the panel bot config too, and the
-        // rewrite reads it from the environment when the panel has nothing.
+        // Keep the admin chat id in local bot configuration, as v8 does.
         if ($chatId !== '') {
             $existing = array_values(array_filter(
                 (array) config('connectix_bot.admin_ids', []),
@@ -426,32 +418,12 @@ class SetupWizardController extends Controller
     /**
      * The bot_config step.
      *
-     * Legacy fetched the seller panel's own branding and wrote it to
-     * `setup/bot_config.json` at install time. The rewrite resolves the same
-     * values through PanelSettingsService, so this step's job is to make the
-     * operator decide whether the panel values are used as they are or pinned
-     * locally - and to show them, which legacy never did.
+     * v8 stores reseller branding and bot copy locally in
+     * `setup/bot_config.json`; Seller External API has no remote bot-config
+     * endpoint. This step writes only local environment/override values.
      */
     public function botConfig(Request $request): RedirectResponse
     {
-        $action = $request->string('action', 'show')->toString();
-
-        if ($action === 'fetch') {
-            $this->store->markStarted(SetupStep::BotConfig->value);
-
-            try {
-                $this->settings->refresh();
-            } catch (Throwable $e) {
-                $this->store->markFailed(SetupStep::BotConfig->value, $this->safeMessage($e));
-
-                return redirect()->route('setup.show', ['step' => SetupStep::BotConfig->value])
-                    ->withErrors(['bot_config' => 'خواندن تنظیمات از پنل ناموفق بود: '.$this->safeMessage($e)]);
-            }
-
-            return redirect()->route('setup.show', ['step' => SetupStep::BotConfig->value])
-                ->with('status', 'تنظیمات از پنل خوانده شد.');
-        }
-
         $data = $request->validate([
             'app_name' => ['nullable', 'string', 'max:120'],
             'support_telegram' => ['nullable', 'string', 'max:120'],
@@ -787,7 +759,6 @@ class SetupWizardController extends Controller
             ],
             SetupStep::Connectix => [
                 'hasToken' => filled(config('connectix_bot.connectix.token')),
-                'baseUrl' => (string) config('connectix_bot.connectix.base_url'),
             ],
             SetupStep::Telegram => [
                 'hasToken' => filled(config('connectix_bot.telegram.token')),

@@ -5,20 +5,20 @@ declare(strict_types=1);
 namespace App\Services\Connectix;
 
 use App\Exceptions\ConnectixApiException;
+use Carbon\Carbon;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Client for the Connectix seller panel API.
  *
- * Replaces the scattered cURL calls in the legacy code (getClientData,
- * createClient, updateClient, getClientByUsername, getSellerPlans,
- * checkCoupon, addAccount). All endpoints live under /v1/seller and are
- * authenticated with a static bearer token taken from configuration.
+ * Adapter for the v8 Connectix Seller External API. Endpoints live under
+ * /externel/v1 and use a seller API bearer token (not seller email/password).
+ * The normalizers keep the Laravel domain services independent of the
+ * external API's renamed fields.
  *
  * The legacy calls disabled TLS peer verification in several places. That is
  * not reproduced: verification is on by default and can only be disabled
@@ -44,7 +44,7 @@ class ConnectixService
      */
     public function getClientData(string $clientId): ?array
     {
-        $payload = $this->get('/v1/seller/clients/show', ['id' => $clientId]);
+        $payload = $this->get('clients/show', ['id' => $clientId]);
 
         $client = $payload['client'] ?? null;
 
@@ -54,7 +54,7 @@ class ConnectixService
             return null;
         }
 
-        return $client;
+        return $this->normalizeClient($client);
     }
 
     /**
@@ -68,11 +68,22 @@ class ConnectixService
      */
     public function getClientByUsername(string $username): ?array
     {
-        $payload = $this->get('/v1/seller/clients', ['username' => $username]);
+        $payload = $this->get('clients', ['username' => $username]);
+        $rows = $payload['clients']['data'] ?? [];
 
-        $client = $payload['clients']['data'][0] ?? null;
+        if (! is_array($rows)) {
+            return null;
+        }
 
-        return is_array($client) ? $client : null;
+        foreach ($rows as $row) {
+            if (is_array($row) && strcasecmp((string) ($row['username'] ?? ''), $username) === 0) {
+                return $this->normalizeClient($row);
+            }
+        }
+
+        $first = $rows[0] ?? null;
+
+        return is_array($first) ? $this->normalizeClient($first) : null;
     }
 
     /**
@@ -95,42 +106,22 @@ class ConnectixService
         $password ??= $this->generatePassword();
 
         $body = [
-            'id' => null,
-            'name' => $name,
-            'email' => null,
-            'created_at' => null,
-            'remains_days' => null,
-            'expire_date' => null,
-            'count_of_plans' => null,
-            'plans' => [],
-            'count_of_devices' => 0,
-            'added_by' => null,
             'password' => $password,
-            'phone' => null,
-            'chat_id' => $chatId,
-            'telegram_id' => $telegramUsername,
-            'group_id' => null,
             'plan_id' => $planId,
-            'enable_plan_after_first_login' => true,
-            'username' => '',
-            'group_name' => '',
-            'plan_name' => '',
-            'used_traffic' => '',
-            'is_active' => false,
-            'is_expired' => false,
-            'connection_status' => '',
-            'last_active_date' => '',
-            'subscription_link' => '',
-            'used_devices' => [
-                'os' => '',
-                'model' => '',
-            ],
-            'outline_link' => '',
-            'is_child_protection_enabled' => false,
-            'notes' => '',
+            'enable_plan_after_first_login' => 1,
         ];
 
-        return $this->post('/v1/seller/clients/store', $body);
+        if ($telegramUsername !== null && $telegramUsername !== '') {
+            $body['telegram_id'] = $telegramUsername;
+        }
+        if ($name !== null && $name !== '') {
+            $body['name'] = $name;
+        }
+        if ((string) $chatId !== '') {
+            $body['chat_id'] = (string) $chatId;
+        }
+
+        return $this->postMultipart('clients/store', $body);
     }
 
     /**
@@ -144,14 +135,14 @@ class ConnectixService
      */
     public function addPlanToClient(string $clientId, string $planId): array
     {
-        return $this->post('/v1/seller/clients/add-plan', [
+        return $this->post('clients/add-plan', [
             'id' => $clientId,
             'plan_id' => $planId,
         ]);
     }
 
     /**
-     * Update a client's credentials, device count and Telegram linkage.
+     * Update a client's editable credentials and Telegram linkage.
      *
      * Port of the inline cURL block in `addAccount()`.
      *
@@ -166,23 +157,28 @@ class ConnectixService
         string|int $chatId,
         ?string $telegramUsername,
     ): array {
-        return $this->post('/v1/seller/clients/update', [
-            'id' => $clientId,
-            'password' => $password,
-            'count_of_devices' => $countOfDevices,
-            'chat_id' => $chatId,
-            'telegram_id' => $telegramUsername,
-        ]);
+        // Seller External API does not accept count_of_devices here; it is
+        // controlled by the selected plan. Keep the argument for call-site
+        // compatibility but deliberately do not send it.
+        $body = ['id' => $clientId];
+        if ($password !== '') {
+            $body['password'] = $password;
+        }
+        if ((string) $chatId !== '') {
+            $body['chat_id'] = is_numeric($chatId) ? (int) $chatId : $chatId;
+        }
+        if ($telegramUsername !== null && $telegramUsername !== '') {
+            $body['telegram_id'] = $telegramUsername;
+        }
+
+        return $this->post('clients/update', $body);
     }
 
     /**
      * Delete a client from the panel.
      *
-     * `POST /v1/seller/clients/delete` is the panel's own route: its verb was
-     * probed against the live API (a GET on it answers 405 with Allow: POST)
-     * rather than guessed, and it takes the client id under `id`, like every
-     * other clients/* route here. Callers delete the local row only after this
-     * succeeds, so the two copies of an account cannot drift apart.
+     * v8 Seller External API accepts `POST clients/delete` with the client id
+     * under `id`; 404 is treated as already deleted, matching the legacy bot.
      *
      * @return array<string, mixed>
      *
@@ -190,17 +186,21 @@ class ConnectixService
      */
     public function deleteClient(string $clientId): array
     {
-        return $this->post('/v1/seller/clients/delete', [
-            'id' => $clientId,
-        ]);
+        try {
+            return $this->post('clients/delete', ['id' => $clientId]);
+        } catch (ConnectixApiException $e) {
+            if ($e->statusCode() === 404) {
+                return ['ok' => true, 'already_deleted' => true];
+            }
+
+            throw $e;
+        }
     }
 
     /**
      * One page of the seller client list, used by the sync command.
      *
-     * The listing lives at `/v1/seller/clients`; the bare `/v1/seller` the
-     * first port used answers 404 on the live panel, which left the panel
-     * import and `connectix:sync-clients` unable to fetch a single row.
+     * The v8 listing lives at `GET clients` and is paginated.
      *
      * @return array<string, mixed>
      *
@@ -208,7 +208,56 @@ class ConnectixService
      */
     public function listClients(int $page = 1): array
     {
-        return $this->get('/v1/seller/clients', ['page' => $page]);
+        return $this->get('clients', ['page' => $page]);
+    }
+
+    /** Add days to one client plan; client_plan_id is not the seller plan id. */
+    public function extendClientPlan(string $clientId, string $clientPlanId, int $days): array
+    {
+        return $this->post('clients/extend-plan', [
+            'id' => $clientId,
+            'client_plan_id' => $clientPlanId,
+            'extend_days' => $days,
+        ]);
+    }
+
+    public function setClientActive(string $clientId, bool $active): array
+    {
+        return $this->post('clients/update-is-active', ['id' => $clientId, 'is_active' => $active]);
+    }
+
+    public function deleteClientPlan(string $clientId, string $clientPlanId): array
+    {
+        return $this->post('clients/delete-plan', ['id' => $clientId, 'client_plan_id' => $clientPlanId]);
+    }
+
+    public function updateClient(string $clientId, array $fields): array
+    {
+        if (isset($fields['chat_id']) && is_numeric($fields['chat_id'])) {
+            $fields['chat_id'] = (int) $fields['chat_id'];
+        }
+
+        return $this->post('clients/update', ['id' => $clientId] + $fields);
+    }
+
+    public function getSellerBalance(): array
+    {
+        return $this->get('seller/balance');
+    }
+
+    public function checkSellerPlanPrice(array $body): array
+    {
+        return $this->post('plans/check-price', $body);
+    }
+
+    public function storeSellerPlan(array $body): array
+    {
+        return $this->post('plans/store', $body);
+    }
+
+    public function deleteSellerPlan(string $planId): array
+    {
+        return $this->post('plans/delete', ['id' => $planId]);
     }
 
     // -----------------------------------------------------------------
@@ -226,7 +275,60 @@ class ConnectixService
      */
     public function getSellerPlansPayload(): array
     {
-        return $this->get('/v1/seller/seller-plans');
+        $payload = $this->get('plans', ['is_archived' => 'false']);
+        $plans = $payload['plans'] ?? null;
+
+        // Accept the historical shape only for old installations being
+        // upgraded; new Seller External API responses use `plans`.
+        if (! is_array($plans) && is_array($payload['seller_plan_group'] ?? null)) {
+            return $payload;
+        }
+        if (! is_array($plans)) {
+            throw new ConnectixApiException('The Seller API returned an invalid plan catalogue.', 'plans');
+        }
+
+        $normalized = array_map(fn (mixed $plan): array => $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => 0], $plans);
+        $groups = [];
+        $periods = [];
+
+        try {
+            $options = $this->get('plans/options');
+            foreach (($options['groups'] ?? []) as $group) {
+                if (is_array($group) && isset($group['id'])) {
+                    $groups[] = [
+                        'id' => $group['id'],
+                        'name' => (string) ($group['name'] ?? ''),
+                        'fa_name' => $group['fa_name'] ?? null,
+                    ];
+                }
+            }
+            foreach (($options['credit_times'] ?? []) as $period) {
+                if (! is_array($period)) {
+                    continue;
+                }
+                $period['days_count'] = $this->periodDays($period);
+                $periods[] = $period;
+            }
+        } catch (ConnectixApiException $e) {
+            Log::warning('Connectix plan options are unavailable; deriving groups from the catalogue.', [
+                'status' => $e->statusCode(),
+            ]);
+        }
+
+        if ($groups === []) {
+            foreach ($plans as $plan) {
+                $group = is_array($plan['group'] ?? null) ? $plan['group'] : [];
+                if (isset($group['id']) && ! collect($groups)->contains('id', $group['id'])) {
+                    $groups[] = ['id' => $group['id'], 'name' => (string) ($group['name'] ?? ''), 'fa_name' => $group['fa_name'] ?? null];
+                }
+            }
+        }
+
+        return [
+            'seller_plan_group' => [['seller_plans' => $normalized]],
+            'groups' => $groups,
+            'periods' => $periods,
+        ];
     }
 
     // -----------------------------------------------------------------
@@ -244,11 +346,28 @@ class ConnectixService
      */
     public function getCoupons(): array
     {
-        $payload = $this->get('/v1/seller/seller-plans/coupons');
+        $payload = $this->get('coupons');
 
         $coupons = $payload['coupons'] ?? [];
 
-        return is_array($coupons) ? array_values($coupons) : [];
+        if (! is_array($coupons)) {
+            return [];
+        }
+
+        return array_values(array_map(function (mixed $coupon): array {
+            if (! is_array($coupon)) {
+                return [];
+            }
+            $coupon['plans_ids'] = is_array($coupon['plan_ids'] ?? null) ? $coupon['plan_ids'] : ($coupon['plans_ids'] ?? []);
+            if (! array_key_exists('start_date_text', $coupon)) {
+                $coupon['start_date_text'] = $this->couponDate($coupon['start_date'] ?? null);
+            }
+            if (! array_key_exists('end_date_text', $coupon)) {
+                $coupon['end_date_text'] = $this->couponDate($coupon['end_date'] ?? null);
+            }
+
+            return $coupon;
+        }, $coupons));
     }
 
     // -----------------------------------------------------------------
@@ -256,39 +375,17 @@ class ConnectixService
     // -----------------------------------------------------------------
 
     /**
-     * Exchange seller credentials for the API bearer token.
-     *
-     * Port of `getPanelToken()` in legacy `setup/setup.php`, which the installer
-     * used to turn the email and password the operator typed into the token the
-     * rest of the application authenticates with. Keeping it here is what makes
-     * the installer possible at all: the rewrite only ever read a static token
-     * from the environment, so there was no way to obtain one from inside the
-     * application.
-     *
-     * The panel requires the two device fields legacy sent, so they are kept.
+     * Deprecated compatibility method. v8 requires an API token issued by the
+     * seller account UI and has no email/password login endpoint.
      *
      * @throws ConnectixApiException
      */
     public function login(string $email, string $password): string
     {
-        $payload = $this->send('post', '/v1/seller/auth/login', ['json' => [
-            'email' => $email,
-            'password' => $password,
-            'rememberMe' => false,
-            'device_browser' => 'Chrome',
-            'device_os' => 'Windows',
-        ]], authenticated: false);
-
-        $token = $payload['token'] ?? $payload['data']['token'] ?? null;
-
-        if (! is_string($token) || $token === '') {
-            throw new ConnectixApiException(
-                'The panel did not return a token. Check the seller email and password.',
-                '/v1/seller/auth/login',
-            );
-        }
-
-        return $token;
+        throw new ConnectixApiException(
+            'Seller External API v8 does not support email/password login; obtain an API token from the seller panel.',
+            'auth/login',
+        );
     }
 
     // -----------------------------------------------------------------
@@ -296,20 +393,7 @@ class ConnectixService
     // -----------------------------------------------------------------
 
     /**
-     * Every wallet the panel holds for this seller.
-     *
-     * Port of the wallet half of legacy `setup/setup.php`, which listed them from
-     * `/v1/seller/telegram-wallets` on every install.
-     *
-     * The live panel wraps the rows in a paginator envelope:
-     *
-     *     {"data": {"current_page": 1, "last_page": 1, "data": [{...}], ...}}
-     *
-     * A flat `{"data": [{...}]}` list is still accepted, because that is the
-     * shape legacy assumed (and the shape every fixture in the suite uses).
-     * Reading the envelope as the list yields two "wallets" that are actually
-     * the paginator's own arrays, so nothing is ever imported - which is why
-     * this unwraps `data.data` and then follows `last_page`.
+     * Legacy Telegram wallet import is unavailable in v8 Seller External API.
      *
      * @return array<int, array<string, mixed>>
      *
@@ -317,35 +401,7 @@ class ConnectixService
      */
     public function listWallets(): array
     {
-        $wallets = [];
-
-        for ($page = 1; $page <= 50; $page++) {
-            // The first request keeps legacy's exact URL (no query string);
-            // only the follow-up pages carry `page=N`.
-            $payload = $page === 1
-                ? $this->get('/v1/seller/telegram-wallets')
-                : $this->get('/v1/seller/telegram-wallets', ['page' => $page]);
-            $data = $payload['data'] ?? null;
-
-            if (! is_array($data)) {
-                throw new ConnectixApiException(
-                    'The panel returned an unexpected wallet list: the "data" key is missing or is not a list.',
-                    '/v1/seller/telegram-wallets',
-                );
-            }
-
-            $envelope = array_is_list($data) ? [] : $data;
-            $rows = is_array($envelope['data'] ?? null) ? $envelope['data'] : $data;
-            $lastPage = max(1, (int) ($envelope['last_page'] ?? 1));
-
-            $wallets = array_merge($wallets, array_values(array_filter($rows, 'is_array')));
-
-            if ($page >= $lastPage) {
-                break;
-            }
-        }
-
-        return $wallets;
+        throw new ConnectixApiException('Seller External API v8 does not expose legacy Telegram wallet import.', 'telegram-wallets');
     }
 
     /**
@@ -357,11 +413,7 @@ class ConnectixService
      */
     public function getWallet(string $walletId, string $status = 'All'): ?array
     {
-        $payload = $this->get("/v1/seller/telegram-wallets/{$walletId}", ['status' => $status]);
-
-        $wallet = $payload['wallet'] ?? null;
-
-        return is_array($wallet) ? $wallet : null;
+        throw new ConnectixApiException('Seller External API v8 does not expose legacy Telegram wallet details.', 'telegram-wallets');
     }
 
     // -----------------------------------------------------------------
@@ -369,7 +421,7 @@ class ConnectixService
     // -----------------------------------------------------------------
 
     /**
-     * Identity of the token holder, used to validate a stored panel token.
+     * Removed seller-data endpoint. Use getSellerBalance() for v8 account details.
      *
      * @return array<string, mixed>|null
      *
@@ -377,19 +429,12 @@ class ConnectixService
      */
     public function getSellerData(): ?array
     {
-        $payload = $this->get('/v1/seller/seller-data');
-
-        $seller = $payload['data']['seller'] ?? $payload['seller'] ?? null;
-
-        return is_array($seller) ? $seller : null;
+        throw new ConnectixApiException('Seller External API v8 does not expose seller-data; use seller/balance.', 'seller-data');
     }
 
     /**
-     * Whether a bearer token belongs to a live Connectix seller account.
-     *
-     * Port of the login.php cookie check: the remembered token was fetched
-     * from the admins table and the panel was asked for the seller it belongs
-     * to. The token is only valid when the response carries a seller id.
+     * Whether a bearer token is accepted by the v8 Seller External API.
+     * The balance payload is not interpreted; HTTP 200 with valid JSON is enough.
      *
      * This is the one endpoint that authenticates with a caller-supplied token
      * instead of the configured one, hence the separate path.
@@ -397,7 +442,7 @@ class ConnectixService
     public function verifySellerToken(string $token): bool
     {
         try {
-            $payload = $this->send('get', '/v1/seller/seller-data', [], $token);
+            $this->send('get', 'seller/balance', ['query' => []], $token);
         } catch (ConnectixApiException $e) {
             Log::warning('Seller token could not be verified on the panel.', [
                 'error' => $e->getMessage(),
@@ -406,17 +451,13 @@ class ConnectixService
             return false;
         }
 
-        $seller = $payload['data']['seller'] ?? $payload['seller'] ?? null;
-
-        if (! is_array($seller) || blank($seller['id'] ?? null)) {
-            return false;
-        }
-
+        // v8's verifyToken contract is HTTP 200 + valid JSON; the balance
+        // payload fields are informational and may evolve independently.
         return true;
     }
 
     /**
-     * Push the Telegram bot token to the seller panel.
+     * Deprecated: v8 stores Telegram bot settings locally and has no remote endpoint.
      *
      * @param  array<string, mixed>  $body
      * @return array<string, mixed>
@@ -425,14 +466,11 @@ class ConnectixService
      */
     public function storeTelegramBot(array $body): array
     {
-        return $this->post('/v1/seller/telegram-bot', $body);
+        throw new ConnectixApiException('Seller External API v8 does not support remote Telegram bot configuration.', 'telegram-bot');
     }
 
     /**
-     * The reseller's own branding and bot copy, as configured in the seller
-     * panel. Legacy `setup.php` called this endpoint once at install time and
-     * stored the result in setup/bot_config.json; see PanelSettingsService for
-     * the runtime equivalent.
+     * Deprecated: v8 does not expose a remote Telegram bot configuration endpoint.
      *
      * @return array{
      *     bot: array<string, mixed>,
@@ -443,12 +481,7 @@ class ConnectixService
      */
     public function getTelegramBotConfig(): array
     {
-        $payload = $this->get('/v1/seller/telegram-bot');
-
-        return [
-            'bot' => Arr::wrap($payload['bot'] ?? []),
-            'telegram_messages' => Arr::wrap($payload['telegramMessages'] ?? []),
-        ];
+        throw new ConnectixApiException('Seller External API v8 does not expose remote Telegram bot configuration.', 'telegram-bot');
     }
 
     /**
@@ -459,7 +492,7 @@ class ConnectixService
      */
     public function updateTelegramBot(array $body): array
     {
-        return $this->post('/v1/seller/telegram-bot/update-bot', $body);
+        throw new ConnectixApiException('Seller External API v8 does not support remote Telegram bot configuration.', 'telegram-bot/update-bot');
     }
 
     // -----------------------------------------------------------------
@@ -501,6 +534,14 @@ class ConnectixService
     private function post(string $endpoint, array $body): array
     {
         return $this->send('post', $endpoint, ['json' => $body]);
+    }
+
+    /** @param array<string, scalar|null> $body
+     * @return array<string, mixed>
+     */
+    private function postMultipart(string $endpoint, array $body): array
+    {
+        return $this->send('multipart', $endpoint, ['multipart' => $body]);
     }
 
     /**
@@ -546,9 +587,11 @@ class ConnectixService
         }
 
         try {
-            $response = $verb === 'get'
-                ? $request->get($this->url($endpoint), $options['query'] ?? [])
-                : $request->post($this->url($endpoint), $options['json'] ?? []);
+            $response = match ($verb) {
+                'get' => $request->get($this->url($endpoint), $options['query'] ?? []),
+                'multipart' => $request->asMultipart()->post($this->url($endpoint), $options['multipart'] ?? []),
+                default => $request->post($this->url($endpoint), $options['json'] ?? []),
+            };
         } catch (ConnectionException $e) {
             Log::error('Connectix API transport failure.', [
                 'endpoint' => $endpoint,
@@ -603,15 +646,139 @@ class ConnectixService
 
     private function url(string $endpoint): string
     {
-        return rtrim((string) config('connectix_bot.connectix.base_url'), '/').$endpoint;
+        $base = rtrim((string) config('connectix_bot.connectix.base_url'), '/');
+        $parts = parse_url($base);
+
+        // Existing .env files may still pin the v6 host. Preserve the setting
+        // name but transparently move that official host to the v8 API root.
+        if (($parts['host'] ?? '') === 'api.connectix.vip' && in_array($parts['path'] ?? '', ['', '/', '/v1/seller'], true)) {
+            $base = 'https://seller-api.connectix.vip/externel/v1';
+        }
+
+        return $base.'/'.ltrim($endpoint, '/');
+    }
+
+    /** @param array<string, mixed> $client
+     * @return array<string, mixed>
+     */
+    private function normalizeClient(array $client): array
+    {
+        $client['id'] = (string) ($client['id'] ?? $client['client_id'] ?? '');
+        $client['username'] = (string) ($client['username'] ?? '');
+        $client['password'] = (string) ($client['password'] ?? '');
+        $client['count_of_devices'] = (int) ($client['count_of_devices'] ?? 0);
+
+        $plans = $client['plans'] ?? [];
+        if (is_array($plans)) {
+            $client['plans'] = array_map(function (mixed $plan): array {
+                if (! is_array($plan)) {
+                    return [];
+                }
+
+                return $this->normalizeClientPlan($plan);
+            }, $plans);
+            usort($client['plans'], static fn (array $a, array $b): int => ((int) ! empty($b['is_active'])) <=> ((int) ! empty($a['is_active'])));
+        }
+
+        if (is_array($client['active_plan'] ?? null)) {
+            $client['active_plan'] = $this->normalizeClientPlan($client['active_plan']);
+        }
+        if (array_key_exists('expire_date', $client)) {
+            $client['expire_date'] = $this->formatDate($client['expire_date']);
+        }
+
+        return $client;
+    }
+
+    /** @param array<string, mixed> $plan
+     * @return array<string, mixed>
+     */
+    private function normalizePlan(array $plan): array
+    {
+        $group = is_array($plan['group'] ?? null) ? $plan['group'] : [];
+        $groupName = (string) ($group['name'] ?? $plan['group_name'] ?? '');
+        $plan['group_name'] = $groupName;
+        $plan['name'] = (string) ($plan['title'] ?? $plan['name'] ?? '');
+        $plan['group_name_translations'] = ['en' => $groupName, 'fa' => (string) ($group['fa_name'] ?? '')];
+        $plan['title'] = (string) ($plan['title'] ?? $plan['name'] ?? '');
+        $plan['count_of_devices'] = (int) ($plan['count_of_devices'] ?? 0);
+        $plan['sell_price'] = (string) ($plan['sell_price'] ?? $plan['price'] ?? '0');
+        $plan['is_displayed_in_robot'] = (bool) ($plan['is_displayed_in_robot'] ?? true);
+
+        return $plan;
+    }
+
+    private function periodDays(array $period): int
+    {
+        if (isset($period['days_count'])) {
+            return (int) $period['days_count'];
+        }
+
+        $value = (int) ($period['period'] ?? $period['value'] ?? $period['count'] ?? 0);
+        $unit = strtolower((string) ($period['period_unit'] ?? $period['unit'] ?? $period['type'] ?? ''));
+
+        return match ($unit) {
+            'days', 'day', 'd' => $value,
+            'weeks', 'week', 'w' => $value * 7,
+            'years', 'year', 'y' => $value * 365,
+            default => $value * 30,
+        };
+    }
+
+    /** @param array<string, mixed> $plan
+     * @return array<string, mixed>
+     */
+    private function normalizeClientPlan(array $plan): array
+    {
+        $plan['name'] = (string) ($plan['title'] ?? $plan['name'] ?? '');
+        if (array_key_exists('used_traffic', $plan)) {
+            $traffic = rtrim(rtrim(number_format((float) $plan['used_traffic'], 2, '.', ''), '0'), '.');
+            $plan['total_used_traffic'] = ($traffic === '' ? '0' : $traffic).' GB';
+        } elseif (! array_key_exists('total_used_traffic', $plan)) {
+            $plan['total_used_traffic'] = '0 GB';
+        }
+        foreach (['expire_date', 'activated_at', 'queued_at', 'expired_at', 'created_at'] as $field) {
+            if (array_key_exists($field, $plan)) {
+                $plan[$field] = $this->formatDate($plan[$field]);
+            }
+        }
+        $plan['is_active'] = (bool) ($plan['is_active'] ?? false);
+        $plan['is_in_queue'] = (bool) ($plan['is_in_queue'] ?? false);
+
+        return $plan;
+    }
+
+    private function formatDate(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse((string) $value, 'Asia/Tehran')->setTimezone('Asia/Tehran')->format('Y-m-d H:i');
+        } catch (\Throwable) {
+            return (string) $value;
+        }
+    }
+
+    private function couponDate(mixed $value): ?string
+    {
+        if (! is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse($value, 'Asia/Tehran')
+                ->setTimezone('Asia/Tehran')
+                ->format('Y-m-d\\TH:i:s.000\\Z');
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**
-     * Deep link to one account inside the seller panel.
-     *
-     * The API base is api.connectix.vip, which is a different host from the
-     * panel the admin actually works in, so the two are not interchangeable
-     * and the panel link is built from its own configured base.
+     * Deep link to one account inside the seller UI. The UI host remains
+     * separate from the Seller External API host.
      */
     public function clientPanelUrl(string $clientId): string
     {

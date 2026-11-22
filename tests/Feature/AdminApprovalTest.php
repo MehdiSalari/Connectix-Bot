@@ -49,7 +49,6 @@ class AdminApprovalTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => [(string) self::ADMIN_ID],
-            'connectix_bot.panel.enabled' => false,
             'connectix_bot.bank.name' => null,
             'connectix_bot.wallet.minimum_deposit' => 10000,
         ]);
@@ -72,9 +71,9 @@ class AdminApprovalTest extends TestCase
     private function fakePanel(array $overrides = []): void
     {
         Http::fake(array_merge([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
-            'https://api.connectix.vip/v1/seller/clients/add-plan' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'new-client-uuid'], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'acme-uuid',
                     'username' => 'acme-user',
@@ -88,7 +87,7 @@ class AdminApprovalTest extends TestCase
                     ]],
                 ],
             ], 200),
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [
                     [
@@ -355,7 +354,7 @@ class AdminApprovalTest extends TestCase
     public function test_a_panel_failure_during_acceptance_leaves_the_order_pending(): void
     {
         $this->refake([
-            'https://api.connectix.vip/v1/seller/clients/store' => Http::response(
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(
                 ['message' => 'server error'],
                 500,
             ),
@@ -388,7 +387,7 @@ class AdminApprovalTest extends TestCase
     public function test_an_add_plan_failure_during_a_renewal_leaves_the_order_pending(): void
     {
         $this->refake([
-            'https://api.connectix.vip/v1/seller/clients/add-plan' => Http::response(
+            'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(
                 ['message' => 'server error'],
                 500,
             ),

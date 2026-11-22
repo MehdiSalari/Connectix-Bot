@@ -41,7 +41,7 @@ class ConnectixApiRetryTest extends TestCase
         $attempts = 0;
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/show*' => function () use (&$attempts) {
+            'https://seller-api.connectix.vip/externel/v1/clients/show*' => function () use (&$attempts) {
                 $attempts++;
 
                 if ($attempts < 3) {
@@ -66,7 +66,7 @@ class ConnectixApiRetryTest extends TestCase
         $attempts = 0;
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/show*' => function () use (&$attempts) {
+            'https://seller-api.connectix.vip/externel/v1/clients/show*' => function () use (&$attempts) {
                 $attempts++;
 
                 throw new ConnectionException('cURL error 28: Connection timed out');
@@ -87,7 +87,7 @@ class ConnectixApiRetryTest extends TestCase
         $attempts = 0;
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/store' => function () use (&$attempts) {
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => function () use (&$attempts) {
                 $attempts++;
 
                 throw new ConnectionException('cURL error 28: Connection timed out');
@@ -105,7 +105,7 @@ class ConnectixApiRetryTest extends TestCase
     public function test_the_client_listing_hits_the_endpoint_the_panel_serves(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients*' => Http::response([
                 'total_clients' => 1,
                 'clients' => ['data' => [['id' => 'abc', 'username' => 'u']]],
             ], 200),
@@ -116,7 +116,7 @@ class ConnectixApiRetryTest extends TestCase
         $this->assertSame('abc', $payload['clients']['data'][0]['id']);
 
         $recorded = Http::recorded(
-            static fn (Request $request): bool => str_contains($request->url(), '/v1/seller/clients?page=2'),
+            static fn (Request $request): bool => str_contains($request->url(), '/clients?page=2'),
         );
 
         $this->assertTrue($recorded->isNotEmpty(), 'the listing request must carry the requested page');

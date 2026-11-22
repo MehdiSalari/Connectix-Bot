@@ -271,9 +271,10 @@ not assumed:
   0; a hand-signed POST answers `200 {"ok":true}` both through Cloudflare and
   straight at the local origin; a forged admin `/start` produced a real
   delivered welcome message with no log entry.
-* **`connectix:setup status`**: all checks `[OK]`, including live Telegram
-  `getMe` (`@EchoSafedBot`) and a seller-panel round trip ("توکن فروشنده
-  پذیرفته شد").
+* **`connectix:setup status`**: all required checks `[OK]`, including live
+  Telegram `getMe` (`@EchoSafedBot`). Seller External API v8 token validation,
+  when configured, uses `GET seller/balance`; it is optional for local-panel
+  deployments and is not required to finish installation.
 * **Migrations**: `migrate:status` all ran, `migrate --force --pretend`
   reports nothing to migrate.
 * **Backups** (§12) live outside both document roots in

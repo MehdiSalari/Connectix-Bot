@@ -42,7 +42,6 @@ class ResellerBotFlowTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => [(string) self::ADMIN],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();

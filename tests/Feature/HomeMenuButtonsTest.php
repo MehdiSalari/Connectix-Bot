@@ -37,7 +37,6 @@ class HomeMenuButtonsTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();

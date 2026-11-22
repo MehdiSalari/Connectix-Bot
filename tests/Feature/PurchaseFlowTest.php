@@ -72,7 +72,6 @@ class PurchaseFlowTest extends TestCase
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -90,8 +89,8 @@ class PurchaseFlowTest extends TestCase
      *
      * `Http::fake()` matches in registration order and a pattern without a `*`
      * is matched as a suffix, so the specific endpoints are registered first:
-     * a stub for `/seller-plans` would otherwise also swallow
-     * `/seller-plans/coupons`.
+     * a stub for `/plans` would otherwise also swallow
+     * `/coupons`.
      */
     private function fakePanel(array $clients = []): void
     {
@@ -138,23 +137,23 @@ class PurchaseFlowTest extends TestCase
         ];
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/store' => function () {
+            'https://seller-api.connectix.vip/externel/v1/clients/store' => function () {
                 // Evaluated per request, so a test can make the panel refuse
                 // after the fixtures are already in place.
                 return $this->storeFails
                     ? Http::response(['error' => 'panel is down'], 500)
                     : Http::response(['client_id' => 'new-client-uuid'], 200);
             },
-            'https://api.connectix.vip/v1/seller/clients/add-plan' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients/update' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients/update' => Http::response(['ok' => true], 200),
             // Both read endpoints carry a query, and a fake pattern is matched
             // against the full URL including it. The username lookup is left
             // unfaked on purpose: a stub registered here would shadow the one
             // the linking test needs.
-            'https://api.connectix.vip/v1/seller/clients/show?id=*' => function () {
+            'https://seller-api.connectix.vip/externel/v1/clients/show?id=*' => function () {
                 return Http::response(['client' => $this->panelClient], 200);
             },
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response($catalogue, 200),
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response($catalogue, 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
             'https://t.me/*' => Http::response('<html></html>', 200),
         ]);
@@ -578,8 +577,8 @@ class PurchaseFlowTest extends TestCase
     private function fakeCoupons(array $coupons): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans/coupons' => Http::response(['coupons' => $coupons], 200),
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/coupons' => Http::response(['coupons' => $coupons], 200),
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'groups' => [['name' => 'default']],
                 'seller_plan_group' => [[
                     'name' => 'default',
@@ -756,7 +755,7 @@ class PurchaseFlowTest extends TestCase
     public function test_a_renewal_whose_account_is_gone_is_not_charged(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients?username=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients?username=*' => Http::response([
                 'clients' => ['data' => []],
             ], 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
@@ -1087,8 +1086,8 @@ class PurchaseFlowTest extends TestCase
     public function test_an_existing_account_is_linked_after_the_password_is_confirmed(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/update' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients?username=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/update' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients?username=*' => Http::response([
                 'clients' => ['data' => [[
                     'id' => 'panel-uuid',
                     'username' => 'acme-user',
@@ -1124,8 +1123,8 @@ class PurchaseFlowTest extends TestCase
     public function test_linking_an_existing_local_account_keeps_its_own_fields(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients/update' => Http::response(['ok' => true], 200),
-            'https://api.connectix.vip/v1/seller/clients?username=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients/update' => Http::response(['ok' => true], 200),
+            'https://seller-api.connectix.vip/externel/v1/clients?username=*' => Http::response([
                 'clients' => ['data' => [[
                     'id' => 'local-uuid',
                     'username' => 'acme-user',
@@ -1165,7 +1164,7 @@ class PurchaseFlowTest extends TestCase
     public function test_a_wrong_password_is_reported_and_links_nothing(): void
     {
         Http::fake([
-            'https://api.connectix.vip/v1/seller/clients?username=*' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/clients?username=*' => Http::response([
                 'clients' => ['data' => [[
                     'id' => 'panel-uuid',
                     'username' => 'acme-user',

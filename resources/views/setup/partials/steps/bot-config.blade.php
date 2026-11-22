@@ -2,13 +2,9 @@
     @csrf
 
     <p class="muted">
-        این مقادیر همان چیزی است که legacy در <code>setup/bot_config.json</code> می‌نوشت. اگر خالی بمانند،
-        مقدار پنل فروشنده استفاده می‌شود؛ هر مقداری که اینجا بنویسید مقدار محلی می‌شود و بر پنل مقدم است.
+        این مقادیر در نسخه ۸ به‌صورت محلی در <code>setup/bot_config.json</code> نگهداری می‌شوند.
+        Seller External API تنظیمات ربات را ارائه نمی‌کند؛ مقادیر را همین‌جا وارد کنید یا از تنظیمات محیطی استفاده کنید.
     </p>
-
-    @unless ($stepData['hasToken'])
-        <div class="alert warn">بدون توکن پنل، خواندن خودکار تنظیمات از پنل ممکن نیست. مقادیر را دستی وارد کنید.</div>
-    @endunless
 
     <div class="grid">
         <div class="field">
@@ -58,7 +54,6 @@
 
     <div class="actions">
         <button type="submit" name="action" value="save">ذخیره تنظیمات</button>
-        <button type="submit" name="action" value="fetch" class="secondary">خواندن از پنل</button>
         <a href="{{ route('setup.show', ['step' => $step->previous()->value]) }}">
             <button type="button" class="secondary">مرحله قبل</button>
         </a>

@@ -29,10 +29,9 @@ class AdminFlashSaleTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
-            'connectix_bot.connectix.base_url' => 'https://api.connectix.vip',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.connectix.panel_url' => 'https://seller.connectix.vip',
             'connectix_bot.app_name' => 'Acme VPN',
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -40,7 +39,7 @@ class AdminFlashSaleTest extends TestCase
         // The page resolves the chosen plan id against the seller catalogue,
         // so the catalogue call is faked with the plan the fixtures use.
         Http::fake([
-            'api.connectix.vip/v1/seller/seller-plans*' => Http::response([
+            'seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'seller_plan_group' => [[
                     'name' => 'Premium',
                     'seller_plans' => [[

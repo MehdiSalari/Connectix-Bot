@@ -42,7 +42,6 @@ class StartAndMainMenuTest extends TestCase
             'connectix_bot.admin_ids' => ['555'],
             'connectix_bot.channel_telegram' => null,
             'connectix_bot.messages' => [],
-            'connectix_bot.panel.enabled' => false,
         ]);
 
         Http::preventStrayRequests();
@@ -239,7 +238,7 @@ class StartAndMainMenuTest extends TestCase
         $user = $this->makeUser();
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/seller-plans' => Http::response([
+            'https://seller-api.connectix.vip/externel/v1/plans*' => Http::response([
                 'seller_plan_group' => [
                     [
                         'name' => 'default',
@@ -355,15 +354,14 @@ class StartAndMainMenuTest extends TestCase
         $this->assertDatabaseHas('users', ['chat_id' => '555', 'action' => null]);
     }
 
-    public function test_the_welcome_text_comes_from_the_seller_panel(): void
+    public function test_the_welcome_text_comes_from_local_v8_bot_configuration(): void
     {
-        config(['connectix_bot.panel.enabled' => true, 'connectix_bot.connectix.token' => 'panel-token']);
+        config([
+            'connectix_bot.app_name' => 'Acme VPN',
+            'connectix_bot.messages.welcome_text' => 'به Acme VPN خوش آمدید',
+        ]);
 
         Http::fake([
-            'https://api.connectix.vip/v1/seller/telegram-bot' => Http::response([
-                'bot' => ['app_name' => 'Acme VPN'],
-                'telegramMessages' => ['welcome_text' => 'به Acme VPN خوش آمدید'],
-            ], 200),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
         ]);
 

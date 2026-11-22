@@ -10,12 +10,9 @@ use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
- * The runtime replacement for legacy `setup/bot_config.json`.
- *
- * The legacy installer called GET /v1/seller/telegram-bot once and froze the
- * answer in a JSON file, which is what made each reseller's own app name and
- * copy visible. These tests pin the precedence rules that reproduce that
- * behaviour from a live panel.
+ * The runtime replacement for v8's local `setup/bot_config.json`.
+ * Seller External API has no remote Telegram-bot settings endpoint; all values
+ * must resolve from local configuration and the admin override table.
  */
 class PanelSettingsServiceTest extends TestCase
 {
@@ -44,12 +41,37 @@ class PanelSettingsServiceTest extends TestCase
      */
     private function fakePanel(array $bot = [], array $messages = []): void
     {
-        Http::fake([
-            'https://api.connectix.vip/v1/seller/telegram-bot' => Http::response([
-                'bot' => $bot,
-                'telegramMessages' => $messages,
-            ], 200),
-        ]);
+        $values = [];
+        $map = [
+            'app_name' => 'connectix_bot.app_name',
+            'support_telegram' => 'connectix_bot.support_telegram',
+            'channel_telegram' => 'connectix_bot.channel_telegram',
+            'channel_id' => 'connectix_bot.telegram_channel_id',
+            'card_number' => 'connectix_bot.card.number',
+            'card_name' => 'connectix_bot.card.name',
+        ];
+
+        foreach ($map as $source => $target) {
+            if (array_key_exists($source, $bot) && blank(config($target))) {
+                $values[$target] = $bot[$source];
+            }
+        }
+
+        if (blank(config('connectix_bot.admin_ids')) && array_intersect(['admin_id', 'admin_id_2', 'admin_id_3'], array_keys($bot)) !== []) {
+            $values['connectix_bot.admin_ids'] = array_values(array_filter([
+                $bot['admin_id'] ?? null,
+                $bot['admin_id_2'] ?? null,
+                $bot['admin_id_3'] ?? null,
+            ], static fn ($id): bool => filled($id)));
+        }
+
+        foreach ($messages as $key => $message) {
+            if (blank(config("connectix_bot.messages.{$key}"))) {
+                $values["connectix_bot.messages.{$key}"] = $message;
+            }
+        }
+
+        config($values);
     }
 
     public function test_it_reads_the_reseller_brand_from_the_seller_panel(): void
@@ -151,7 +173,7 @@ class PanelSettingsServiceTest extends TestCase
     public function test_a_panel_outage_does_not_break_the_bot(): void
     {
         Http::fake([
-            'https://api.connectix.vip/*' => Http::response(['message' => 'nope'], 500),
+            'https://seller-api.connectix.vip/externel/v1/*' => Http::response(['message' => 'nope'], 500),
         ]);
 
         $settings = app(PanelSettingsService::class);
@@ -168,7 +190,7 @@ class PanelSettingsServiceTest extends TestCase
         // A new request must still be able to serve the last known brand.
         Cache::flush();
         Http::fake([
-            'https://api.connectix.vip/*' => Http::response(['message' => 'nope'], 500),
+            'https://seller-api.connectix.vip/externel/v1/*' => Http::response(['message' => 'nope'], 500),
         ]);
 
         Cache::put('connectix_bot.panel.telegram_bot', [
@@ -179,7 +201,7 @@ class PanelSettingsServiceTest extends TestCase
         $this->assertSame('Acme VPN', app(PanelSettingsService::class)->appName());
     }
 
-    public function test_the_panel_is_not_called_twice_in_one_request(): void
+    public function test_the_removed_remote_bot_settings_endpoint_is_never_called(): void
     {
         $this->fakePanel(['app_name' => 'Acme VPN']);
 
@@ -188,13 +210,11 @@ class PanelSettingsServiceTest extends TestCase
         $settings->cardName();
         $settings->adminIds();
 
-        Http::assertSentCount(1);
+        Http::assertNothingSent();
     }
 
-    public function test_the_panel_can_be_switched_off_entirely(): void
+    public function test_the_removed_remote_settings_endpoint_is_never_called(): void
     {
-        config(['connectix_bot.panel.enabled' => false]);
-        $this->fakePanel(['app_name' => 'Acme VPN']);
 
         $this->assertSame('Connectix Bot', app(PanelSettingsService::class)->appName());
         Http::assertNothingSent();

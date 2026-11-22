@@ -8,14 +8,15 @@ namespace App\Enums;
  * The steps of the installation wizard, in the order legacy ran them.
  *
  * Legacy was one form and one script: `setup/index.php` collected the database,
- * panel, bot and admin fields, then `setup/setup.php` ran requirements, panel
- * login, `config.php`, the admin row, the webhook, the bot config fetch and
- * finally the client import, streaming progress into `setup_progress.php`.
+ * bot and admin fields, then `setup/setup.php` ran requirements, local config,
+ * the admin row, webhook and client import. v8 no longer performs seller
+ * email/password login or fetches remote bot config; Seller API token entry is
+ * optional for deployments that use the external seller API.
  *
  * The order below is that same order, split so each part can be checked,
  * retried and reported on its own:
  *
- *   requirements -> database -> migrations -> connectix -> telegram -> webhook
+ *   requirements -> database -> migrations -> optional connectix -> telegram -> webhook
  *   -> admin -> bot-config -> import -> complete
  *
  * Migrations and bot-config are separated from their neighbours on purpose: they
@@ -85,7 +86,7 @@ enum SetupStep: string
             self::Requirements, self::Database => [],
             self::Migrations => ['database.connection'],
             self::Connectix => ['database.migrations'],
-            self::Telegram => ['connectix.token'],
+            self::Telegram => [],
             self::Webhook => ['telegram.token'],
             self::Admin => ['telegram.webhook_url', 'telegram.webhook_secret'],
             self::BotConfig => ['admin.account'],
@@ -113,7 +114,9 @@ enum SetupStep: string
             self::Requirements => ['application.php', 'application.extensions', 'application.storage', 'application.key'],
             self::Database => ['database.connection'],
             self::Migrations => ['database.migrations'],
-            self::Connectix => ['connectix.token'],
+            // Seller API credentials are optional: v8 can run against local
+            // panel drivers and does not require a Connectix seller token.
+            self::Connectix => [],
             self::Telegram => ['telegram.token'],
             self::Webhook => ['telegram.webhook_url', 'telegram.webhook_secret'],
             self::Admin => ['admin.account'],

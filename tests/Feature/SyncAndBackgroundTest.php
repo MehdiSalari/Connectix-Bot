@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Enums\WalletOperation;
-use App\Enums\WalletTransactionType;
 use App\Models\Client;
 use App\Models\HandledUpdate;
 use App\Models\Payment;
@@ -30,7 +28,7 @@ class SyncAndBackgroundTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const BASE = 'https://api.connectix.vip';
+    private const BASE = 'https://seller-api.connectix.vip/externel/v1';
 
     protected function setUp(): void
     {
@@ -50,13 +48,13 @@ class SyncAndBackgroundTest extends TestCase
     public function it_syncs_a_panel_client_into_users_and_clients(): void
     {
         Http::fake([
-            self::BASE.'/v1/seller/clients?page=*' => Http::response([
+            self::BASE.'/clients?page=*' => Http::response([
                 'clients' => [
                     'data' => [['id' => 'abc']],
                     'total' => 1,
                 ],
             ], 200),
-            self::BASE.'/v1/seller/clients/show?id=*' => Http::response([
+            self::BASE.'/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'abc',
                     'chat_id' => '553',
@@ -104,10 +102,10 @@ class SyncAndBackgroundTest extends TestCase
         ]);
 
         Http::fake([
-            self::BASE.'/v1/seller/clients?page=*' => Http::response([
+            self::BASE.'/clients?page=*' => Http::response([
                 'clients' => ['data' => [['id' => 'abc']]],
             ], 200),
-            self::BASE.'/v1/seller/clients/show?id=*' => Http::response([
+            self::BASE.'/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => 'abc',
                     'chat_id' => '553',
@@ -135,10 +133,10 @@ class SyncAndBackgroundTest extends TestCase
     public function syncing_skips_a_client_whose_detail_cannot_be_read(): void
     {
         Http::fake([
-            self::BASE.'/v1/seller/clients?page=*' => Http::response([
+            self::BASE.'/clients?page=*' => Http::response([
                 'clients' => ['data' => [['id' => 'abc']]],
             ], 200),
-            self::BASE.'/v1/seller/clients/show?id=*' => Http::response(['client' => null], 200),
+            self::BASE.'/clients/show?id=*' => Http::response(['client' => null], 200),
         ]);
 
         $this->artisan('connectix:sync-clients')
@@ -348,187 +346,32 @@ class SyncAndBackgroundTest extends TestCase
     }
 
     // -----------------------------------------------------------------
-    // connectix:sync-wallets
+    // v8 explicitly removed the legacy Telegram-wallet Seller API endpoints.
     // -----------------------------------------------------------------
 
     #[Test]
-    public function it_imports_a_panel_wallet_with_its_transaction_history(): void
+    public function legacy_wallet_sync_fails_closed_without_calling_removed_v8_endpoints(): void
     {
-        $this->fakePanelWallets();
+        Http::preventStrayRequests();
 
-        $this->artisan('connectix:sync-wallets')->assertSuccessful();
-
-        $wallet = Wallet::query()->where('chat_id', '553')->first();
-
-        $this->assertNotNull($wallet);
-        $this->assertSame(1250000, $wallet->balanceAmount());
-        $this->assertSame(2, $wallet->transactions()->count());
-
-        $deposit = $wallet->transactions()->orderBy('id')->first();
-        $purchase = $wallet->transactions()->orderByDesc('id')->first();
-
-        $this->assertSame(1250000, $deposit->amount);
-        $this->assertSame(WalletOperation::Increase, $deposit->operation);
-        $this->assertSame(WalletTransactionType::CardToCard, $deposit->type);
-        $this->assertSame('2024-07-31 10:00:00', $deposit->created_at->toDateTimeString());
-
-        // The panel sends no transaction id for a purchase, which legacy turned
-        // into a BUY, and its timestamp is Jalali.
-        $this->assertSame(200000, $purchase->amount);
-        $this->assertSame(WalletOperation::Decrease, $purchase->operation);
-        $this->assertSame(WalletTransactionType::Buy, $purchase->type);
-        $this->assertSame('2024-08-02 14:30:00', $purchase->created_at->toDateTimeString());
-    }
-
-    #[Test]
-    public function syncing_wallets_twice_does_not_duplicate_the_history(): void
-    {
-        $this->fakePanelWallets();
-
-        $this->artisan('connectix:sync-wallets')->assertSuccessful();
-        $this->artisan('connectix:sync-wallets')
-            ->expectsOutputToContain('0 transactions')
-            ->assertSuccessful();
-
-        $this->assertSame(1, Wallet::query()->count());
-        $this->assertSame(2, WalletTransaction::query()->count());
-    }
-
-    #[Test]
-    public function a_wallet_without_a_chat_id_is_skipped(): void
-    {
-        Http::fake([
-            self::BASE.'/v1/seller/telegram-wallets' => Http::response([
-                'data' => [['id' => 'w1', 'chat_id' => 'null', 'balance' => '500']],
-            ], 200),
-        ]);
-
-        $this->artisan('connectix:sync-wallets')
-            ->expectsOutputToContain('1 skipped')
-            ->assertSuccessful();
+        $this->artisan('connectix:sync-wallets')->assertFailed();
 
         $this->assertSame(0, Wallet::query()->count());
-    }
-
-    // -----------------------------------------------------------------
-    // The live panel's response envelope
-    // -----------------------------------------------------------------
-
-    /**
-     * The panel really answers `{"data": {"current_page": ..., "data": [...]}}`.
-     * Reading that envelope as the list yields the paginator's own arrays as
-     * "wallets", so the sync skipped everything and imported nothing.
-     */
-    #[Test]
-    public function the_paginated_wallet_envelope_from_the_live_panel_is_unwrapped(): void
-    {
-        Http::fake([
-            self::BASE.'/v1/seller/telegram-wallets/w9*' => Http::response([
-                'wallet' => ['transactions' => []],
-            ], 200),
-            self::BASE.'/v1/seller/telegram-wallets' => Http::response([
-                'data' => [
-                    'current_page' => 1,
-                    'last_page' => 1,
-                    'per_page' => 15,
-                    'total' => 1,
-                    'data' => [
-                        ['id' => 'w9', 'chat_id' => '553', 'balance' => '99,000'],
-                    ],
-                ],
-            ], 200),
-        ]);
-
-        $this->artisan('connectix:sync-wallets')
-            ->expectsOutputToContain('1 wallet(s) on the panel')
-            ->expectsOutputToContain('1 wallets (1 created, 0 updated)')
-            ->assertSuccessful();
-
-        $wallet = Wallet::query()->where('chat_id', '553')->first();
-        $this->assertNotNull($wallet);
-        $this->assertSame(99000, (int) $wallet->balance);
-    }
-
-    /** Every reported page is fetched, not just the first one. */
-    #[Test]
-    public function the_wallet_list_follows_the_reported_page_count(): void
-    {
-        Http::fake([
-            self::BASE.'/v1/seller/telegram-wallets/w1*' => Http::response(['wallet' => ['transactions' => []]], 200),
-            self::BASE.'/v1/seller/telegram-wallets/w2*' => Http::response(['wallet' => ['transactions' => []]], 200),
-            self::BASE.'/v1/seller/telegram-wallets?page=2' => Http::response([
-                'data' => [
-                    'current_page' => 2,
-                    'last_page' => 2,
-                    'data' => [
-                        ['id' => 'w2', 'chat_id' => '554', 'balance' => '2,000'],
-                    ],
-                ],
-            ], 200),
-            self::BASE.'/v1/seller/telegram-wallets' => Http::response([
-                'data' => [
-                    'current_page' => 1,
-                    'last_page' => 2,
-                    'data' => [
-                        ['id' => 'w1', 'chat_id' => '553', 'balance' => '1,000'],
-                    ],
-                ],
-            ], 200),
-        ]);
-
-        $this->artisan('connectix:sync-wallets')
-            ->expectsOutputToContain('2 wallet(s) on the panel')
-            ->assertSuccessful();
-
-        $this->assertSame(2, Wallet::query()->count());
-        $this->assertSame(1000, (int) Wallet::query()->where('chat_id', '553')->value('balance'));
-        $this->assertSame(2000, (int) Wallet::query()->where('chat_id', '554')->value('balance'));
+        $this->assertSame(0, WalletTransaction::query()->count());
+        Http::assertNothingSent();
     }
 
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
-    /**
-     * A panel wallet list with the Jalali timestamps and the amount separators
-     * legacy `setup.php` had to cope with.
-     */
-    private function fakePanelWallets(): void
-    {
-        Http::fake([
-            self::BASE.'/v1/seller/telegram-wallets' => Http::response([
-                'data' => [['id' => 'w1', 'chat_id' => '553', 'balance' => '1,250,000']],
-            ], 200),
-            self::BASE.'/v1/seller/telegram-wallets/w1*' => Http::response([
-                'wallet' => [
-                    'transactions' => [
-                        [
-                            'amount' => '1,250,000',
-                            'type' => 'INCREASE',
-                            'transaction_id' => 'CARD_TO_CARD',
-                            'status' => 'SUCCESS',
-                            'created_at' => '1403-05-10 10:00:00',
-                        ],
-                        [
-                            'amount' => '200,000',
-                            'type' => 'DECREASE',
-                            'transaction_id' => null,
-                            'status' => 'SUCCESS',
-                            'created_at' => '1403-05-12 14:30:00',
-                        ],
-                    ],
-                ],
-            ], 200),
-        ]);
-    }
-
     private function fakePanelClient(string $clientId, string $chatId): void
     {
         Http::fake([
-            self::BASE.'/v1/seller/clients?page=*' => Http::response([
+            self::BASE.'/clients?page=*' => Http::response([
                 'clients' => ['data' => [['id' => $clientId]]],
             ], 200),
-            self::BASE.'/v1/seller/clients/show?id=*' => Http::response([
+            self::BASE.'/clients/show?id=*' => Http::response([
                 'client' => [
                     'id' => $clientId,
                     'chat_id' => $chatId,

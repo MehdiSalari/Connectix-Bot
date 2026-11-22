@@ -14,8 +14,8 @@ use App\Services\Panel\PanelSettingsService;
  * string form of the user id to stay identical.
  *
  * The id list is supplied rather than read from configuration so the guard
- * stays trivially testable; use {@see fromSettings()} to build it from the
- * local override or, failing that, the seller panel.
+ * stays trivially testable; use {@see fromSettings()} to build it from local
+ * environment and admin overrides.
  */
 class AdminGuard
 {
@@ -36,8 +36,7 @@ class AdminGuard
     }
 
     /**
-     * Build the guard from the resolved settings, which fall back to the
-     * administrators configured in the seller panel.
+     * Build the guard from local resolved settings.
      */
     public static function fromSettings(PanelSettingsService $settings): self
     {
