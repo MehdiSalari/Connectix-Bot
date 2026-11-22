@@ -15,9 +15,15 @@ class LocalPanelAccountService
 {
     private readonly PlanPanelService $planPanels;
 
-    public function __construct(private readonly PanelNodeService $panels, ?PlanPanelService $planPanels = null)
-    {
+    private readonly BundleService $bundles;
+
+    public function __construct(
+        private readonly PanelNodeService $panels,
+        ?PlanPanelService $planPanels = null,
+        ?BundleService $bundles = null,
+    ) {
         $this->planPanels = $planPanels ?? new PlanPanelService($panels);
+        $this->bundles = $bundles ?? new BundleService($panels, $this->planPanels);
     }
 
     /** @return array<int, array<string, mixed>> */
@@ -30,10 +36,11 @@ class LocalPanelAccountService
                 continue;
             }
 
-            // Fail closed until the multi-panel Bundle orchestrator is wired:
-            // never sell a mapped bundle as a single-panel account.
             if ($this->planPanels->isBundlePlan((int) $plan['id'])) {
-                continue;
+                $members = $this->planPanels->members((int) $plan['id']);
+                if (count($members) < 2 || collect($members)->contains(static fn (array $member): bool => ! $member['is_active'])) {
+                    continue;
+                }
             }
 
             $title = $this->panels->planTitle($plan);
@@ -58,7 +65,7 @@ class LocalPanelAccountService
     }
 
     /** @return array{client_id: string} */
-    public function create(string $planId): array
+    public function create(string $planId, string|int $chatId = '', ?int $paymentId = null): array
     {
         $plan = $this->resolvePlan($planId);
 
@@ -66,7 +73,7 @@ class LocalPanelAccountService
             throw new PanelDriverException('پلن محلی پیدا نشد یا غیرفعال است.', 404);
         }
         if ($this->planPanels->isBundlePlan((int) $plan->id)) {
-            throw new PanelDriverException('این پلن چندپنلی است و تا فعال‌شدن BundleService نباید به‌صورت تک‌پنلی ساخته شود.', 409);
+            return $this->bundles->create($planId, $chatId, $paymentId);
         }
 
         $panel = Panel::query()->find((int) $plan->panel_id);
@@ -106,6 +113,10 @@ class LocalPanelAccountService
 
     public function renew(string $clientId, string $planId): array
     {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->renew($clientId, $planId);
+        }
+
         $parsed = $this->parseClientId($clientId);
         $plan = $this->resolvePlan($planId);
 
@@ -134,6 +145,10 @@ class LocalPanelAccountService
     /** @return array<string, mixed>|null */
     public function get(string $clientId): ?array
     {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->get($clientId);
+        }
+
         $parsed = $this->parseClientId($clientId);
         if ($parsed === null) {
             return null;
@@ -188,6 +203,10 @@ class LocalPanelAccountService
 
     public function delete(string $clientId): array
     {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->delete($clientId);
+        }
+
         $parsed = $this->parseClientId($clientId);
         if ($parsed === null) {
             throw new PanelDriverException('شناسهٔ اکانت محلی معتبر نیست.', 404);
@@ -200,6 +219,10 @@ class LocalPanelAccountService
 
     public function setEnabled(string $clientId, bool $enabled): array
     {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->setEnabled($clientId, $enabled);
+        }
+
         $parsed = $this->parseClientId($clientId);
         if ($parsed === null) {
             throw new PanelDriverException('شناسهٔ اکانت محلی معتبر نیست.', 404);
@@ -207,6 +230,39 @@ class LocalPanelAccountService
         $this->panels->accountDriver($parsed[0])->setEnabled($parsed[1], $enabled);
 
         return ['ok' => true];
+    }
+
+    public function resetTraffic(string $clientId): array
+    {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->resetTraffic($clientId);
+        }
+
+        $parsed = $this->parseClientId($clientId);
+        if ($parsed === null) {
+            throw new PanelDriverException('شناسهٔ اکانت محلی معتبر نیست.', 404);
+        }
+        $this->panels->accountDriver($parsed[0])->resetTraffic($parsed[1]);
+
+        return ['ok' => true];
+    }
+
+    public function extendDays(string $clientId, int $days): array
+    {
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->extendDays($clientId, $days);
+        }
+
+        throw new PanelDriverException('تمدید روزانه برای اکانت محلی تک‌پنلی در این مسیر پشتیبانی نمی‌شود.', 409);
+    }
+
+    public function updateBundleOwner(string $clientId, string|int $chatId): array
+    {
+        if (BundleService::bundleIdOf($clientId) === null) {
+            throw new PanelDriverException('شناسه Bundle معتبر نیست.', 404);
+        }
+
+        return $this->bundles->updateOwner($clientId, $chatId);
     }
 
     /** @return array{0: int, 1: string}|null */

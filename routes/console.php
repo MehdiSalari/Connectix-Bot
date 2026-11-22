@@ -5,6 +5,7 @@ use App\Console\Commands\SyncClientsCommand;
 use App\Console\Commands\SyncUserProfilesCommand;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Notifications\NotificationBotService;
+use App\Services\Panels\BundleService;
 use App\Services\Telegram\TelegramService;
 use App\Services\Winback\WinbackAdminService;
 use Illuminate\Support\Facades\Schedule;
@@ -90,4 +91,15 @@ Schedule::call(function (): void {
 Schedule::call(fn () => DbBackupAdminService::runDue())
     ->name('db-backup-due')
     ->everyFifteenMinutes()
+    ->withoutOverlapping();
+
+// Bundle GET reconciliation and pooled traffic/power enforcement (v8 bundles_cron.php / AutoTick).
+Schedule::call(fn () => app(BundleService::class)->syncDue(50))
+    ->name('bundle-sync')
+    ->everyMinute()
+    ->withoutOverlapping();
+
+Schedule::call(fn () => app(BundleService::class)->syncHotDue(30))
+    ->name('bundle-hot-sync')
+    ->everyTwentySeconds()
     ->withoutOverlapping();

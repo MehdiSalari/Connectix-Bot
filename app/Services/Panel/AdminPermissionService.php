@@ -127,6 +127,7 @@ class AdminPermissionService
             'admin.tickets.' => 'tickets',
             'admin.gateways.' => 'gateways',
             'admin.panels.' => 'panels',
+            'admin.bundles.' => 'panels',
             'admin.connectix-accounts.' => 'panels',
             'admin.crypto.' => 'crypto',
             'admin.coupons.' => 'coupons',

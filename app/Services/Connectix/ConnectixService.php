@@ -6,6 +6,7 @@ namespace App\Services\Connectix;
 
 use App\Exceptions\ConnectixApiException;
 use App\Models\Client;
+use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Panels\LocalPanelAccountService;
 use App\Services\Panels\PanelNodeService;
 use Carbon\Carbon;
@@ -70,7 +71,7 @@ class ConnectixService
      */
     public function getClientData(string $clientId): ?array
     {
-        if ($this->localPanels->parseClientId($clientId) !== null) {
+        if ($this->localPanels->parseClientId($clientId) !== null || preg_match('/^BN\d+$/', $clientId) === 1) {
             return $this->localPanels->get($clientId);
         }
 
@@ -99,7 +100,7 @@ class ConnectixService
     public function getClientByUsername(string $username): ?array
     {
         $local = Client::query()->where('username', $username)->first();
-        if ($local !== null && $this->localPanels->parseClientId((string) $local->id) !== null) {
+        if ($local !== null && ($this->localPanels->parseClientId((string) $local->id) !== null || preg_match('/^BN\d+$/', (string) $local->id) === 1)) {
             return $this->getClientData((string) $local->id);
         }
 
@@ -146,9 +147,10 @@ class ConnectixService
         ?int $originPanelId = null,
         ?string $planTitle = null,
         bool $pinOriginSeller = false,
+        ?int $paymentId = null,
     ): array {
         if (preg_match('/^L\d+$/', $planId) === 1) {
-            return $this->localPanels->create($planId);
+            return $this->localPanels->create($planId, $chatId, $paymentId);
         }
 
         $password ??= $this->generatePassword();
@@ -183,7 +185,7 @@ class ConnectixService
      */
     public function addPlanToClient(string $clientId, string $planId, ?int $originPanelId = null, ?string $planTitle = null): array
     {
-        if ($this->localPanels->parseClientId($clientId) !== null) {
+        if ($this->localPanels->parseClientId($clientId) !== null || preg_match('/^BN\d+$/', $clientId) === 1) {
             return $this->localPanels->renew($clientId, $planId);
         }
 
@@ -209,6 +211,14 @@ class ConnectixService
         string|int $chatId,
         ?string $telegramUsername,
     ): array {
+        if (preg_match('/^BN\d+$/', $clientId) === 1) {
+            if ($password !== '') {
+                throw new PanelDriverException('رمز عبور مستقل برای Bundle چندپنلی پشتیبانی نمی‌شود.', 409);
+            }
+
+            return $this->localPanels->updateBundleOwner($clientId, $chatId);
+        }
+
         // Seller External API does not accept count_of_devices here; it is
         // controlled by the selected plan. Keep the argument for call-site
         // compatibility but deliberately do not send it.
@@ -238,7 +248,7 @@ class ConnectixService
      */
     public function deleteClient(string $clientId): array
     {
-        if ($this->localPanels->parseClientId($clientId) !== null) {
+        if ($this->localPanels->parseClientId($clientId) !== null || preg_match('/^BN\d+$/', $clientId) === 1) {
             return $this->localPanels->delete($clientId);
         }
 
@@ -393,6 +403,10 @@ class ConnectixService
     /** Add days to one client plan; client_plan_id is not the seller plan id. */
     public function extendClientPlan(string $clientId, string $clientPlanId, int $days): array
     {
+        if (preg_match('/^BN\d+$/', $clientId) === 1) {
+            return $this->localPanels->extendDays($clientId, $days);
+        }
+
         return $this->post('clients/extend-plan', [
             'id' => $clientId,
             'client_plan_id' => $clientPlanId,
@@ -402,7 +416,7 @@ class ConnectixService
 
     public function setClientActive(string $clientId, bool $active): array
     {
-        if ($this->localPanels->parseClientId($clientId) !== null) {
+        if ($this->localPanels->parseClientId($clientId) !== null || preg_match('/^BN\d+$/', $clientId) === 1) {
             return $this->localPanels->setEnabled($clientId, $active);
         }
 
@@ -411,11 +425,23 @@ class ConnectixService
 
     public function deleteClientPlan(string $clientId, string $clientPlanId): array
     {
+        if (preg_match('/^BN\d+$/', $clientId) === 1) {
+            return $this->localPanels->delete($clientId);
+        }
+
         return $this->post('clients/delete-plan', ['id' => $clientId, 'client_plan_id' => $clientPlanId]);
     }
 
     public function updateClient(string $clientId, array $fields): array
     {
+        if (preg_match('/^BN\d+$/', $clientId) === 1) {
+            if (array_key_exists('chat_id', $fields)) {
+                return $this->localPanels->updateBundleOwner($clientId, $fields['chat_id']);
+            }
+
+            throw new PanelDriverException('برای Bundle فقط تغییر مالکیت Telegram پشتیبانی می‌شود.', 409);
+        }
+
         if (isset($fields['chat_id']) && is_numeric($fields['chat_id'])) {
             $fields['chat_id'] = (int) $fields['chat_id'];
         }

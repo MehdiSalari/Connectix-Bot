@@ -167,6 +167,7 @@ class ClientProvisioner
                         originPanelId: isset($plan['_panel_id']) ? (int) $plan['_panel_id'] : null,
                         planTitle: (string) ($plan['title'] ?? ''),
                         pinOriginSeller: ! empty($plan['_pin_seller']),
+                        paymentId: (int) $payment->id,
                     );
                 } catch (\Throwable $e) {
                     return $this->handleWriteFailure($payment, $e);

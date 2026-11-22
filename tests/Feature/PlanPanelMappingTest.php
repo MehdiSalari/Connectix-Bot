@@ -54,7 +54,7 @@ class PlanPanelMappingTest extends TestCase
         ]));
 
         $this->assertTrue($service->isBundlePlan((int) $this->plan->id));
-        $this->assertNull(app(PlanService::class)->findSellableById('L'.$this->plan->id), 'A mapped multi-panel plan must not be sold as a single-panel plan before BundleService is available.');
+        $this->assertNotNull(app(PlanService::class)->findSellableById('L'.$this->plan->id), 'A mapped multi-panel plan is sellable through BundleService, never as a single-panel account.');
         $this->assertSame([
             [
                 'panel_id' => (int) $this->primary->id,

@@ -17,6 +17,7 @@ class Bundle extends Model
     {
         return [
             'plan_id' => 'integer',
+            'payment_id' => 'integer',
             'primary_panel_id' => 'integer',
             'total_bytes' => 'integer',
             'expire_ts' => 'integer',

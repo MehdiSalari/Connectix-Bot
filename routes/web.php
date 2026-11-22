@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\AdminAppearanceController;
 use App\Http\Controllers\Admin\AdminBotButtonController;
 use App\Http\Controllers\Admin\AdminBotEmojiController;
 use App\Http\Controllers\Admin\AdminBroadcastController;
+use App\Http\Controllers\Admin\AdminBundleController;
 use App\Http\Controllers\Admin\AdminCardController;
 use App\Http\Controllers\Admin\AdminClientController;
 use App\Http\Controllers\Admin\AdminConnectixAccountController;
@@ -37,12 +38,18 @@ use App\Http\Controllers\Bank\BankSmsController;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Http\Controllers\Setup\SetupWizardController;
 use App\Http\Controllers\Telegram\TelegramWebhookController;
+use App\Services\Panels\BundleService;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
     // If you whant to have a welcome page, add it here
     return redirect()->route('admin.dashboard');
 });
+
+Route::get('/bundle-subscription/{key}', fn (string $key) => app(BundleService::class)->subscriptionResponse($key))
+    ->where('key', '[A-Za-z0-9_-]{4,64}')
+    ->middleware('throttle:120,1')
+    ->name('bundle.subscription');
 
 /*
 |--------------------------------------------------------------------------
@@ -495,6 +502,15 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('panels', [AdminPanelNodeController::class, 'index'])
             ->middleware('admin.role:admin,editor')
             ->name('panels.index');
+        Route::get('bundles', [AdminBundleController::class, 'index'])
+            ->middleware('admin.role:admin,editor')
+            ->name('bundles.index');
+        Route::post('bundles/{bundle}/sync', [AdminBundleController::class, 'sync'])
+            ->whereNumber('bundle')->middleware('admin.role:admin')->name('bundles.sync');
+        Route::post('bundles/{bundle}/members', [AdminBundleController::class, 'addMember'])
+            ->whereNumber('bundle')->middleware('admin.role:admin')->name('bundles.members.add');
+        Route::delete('bundles/{bundle}/members', [AdminBundleController::class, 'removeMember'])
+            ->whereNumber('bundle')->middleware('admin.role:admin')->name('bundles.members.remove');
         Route::post('panels/save', [AdminPanelNodeController::class, 'savePanel'])
             ->middleware('admin.role:admin')
             ->name('panels.save');

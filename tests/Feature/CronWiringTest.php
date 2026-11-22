@@ -59,7 +59,7 @@ class CronWiringTest extends TestCase
         parent::tearDown();
     }
 
-    /** The three bot cron jobs must be registered in the scheduler. */
+    /** The bot and lifecycle cron jobs must be registered in the scheduler. */
     public function test_schedule_registers_the_three_bot_cron_jobs(): void
     {
         $names = collect(Schedule::events())
@@ -69,6 +69,8 @@ class CronWiringTest extends TestCase
         $this->assertContains('notifications-due', $names);
         $this->assertContains('winback-queued', $names);
         $this->assertContains('db-backup-due', $names);
+        $this->assertContains('bundle-sync', $names);
+        $this->assertContains('bundle-hot-sync', $names);
     }
 
     private function makeDueClient(string $chatId, int $daysFromNow): void

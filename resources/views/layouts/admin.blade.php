@@ -62,6 +62,7 @@
             'admins'    => ['route' => 'admin.admins.index', 'label' => 'ادمین‌ها', 'icon' => '<path d="M12 1 3 5v6c0 5.6 3.8 10.7 9 12 5.2-1.3 9-6.4 9-12V5l-9-4Zm0 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm0 12.5c-2 0-3.8-.9-5-2.3.1-1.7 3-2.7 5-2.7s4.9 1 5 2.7a6.5 6.5 0 0 1-5 2.3Z"/>'],
             'gateways'  => ['route' => 'admin.gateways.index', 'label' => 'درگاه‌های پرداخت', 'icon' => '<path d="M2 6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2H2V6Zm0 5h20v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-7Zm3 3a1 1 0 0 0 0 2h4a1 1 0 1 0 0-2H5Z"/>'],
             'panels'    => ['route' => 'admin.panels.index', 'label' => 'پنل‌های VPN و پلن‌ها', 'icon' => '<path d="M4 3h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 10h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm2-8a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm0 10a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/>'],
+            'bundles'   => ['route' => 'admin.bundles.index', 'label' => 'سرویس‌های چندپنلی', 'icon' => '<path d="M4 5h7v6H4V5Zm9 0h7v6h-7V5ZM4 13h7v6H4v-6Zm9 0h7v6h-7v-6Z"/>'],
             'connectix-accounts' => ['route' => 'admin.connectix-accounts.index', 'label' => 'حساب‌های فروشنده Connectix', 'admin_only' => true, 'icon' => '<path d="M12 2a5 5 0 0 0-5 5v2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2V7a5 5 0 0 0-5-5Zm-3 7V7a3 3 0 0 1 6 0v2H9Z"/>'],
             'crypto'    => ['route' => 'admin.crypto.index', 'label' => 'پرداخت کریپتو', 'icon' => '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15.9V19h-2v-1.1a3.9 3.9 0 0 1-3-3.4h2c.1.9 1 1.5 2.1 1.5 1.2 0 1.9-.6 1.9-1.3 0-.6-.4-1-2-1.4-2-.5-3.6-1.2-3.6-3.2 0-1.5 1.1-2.7 2.6-3.1V6h2v1.1c1.5.4 2.6 1.5 2.7 3.1h-2c-.1-.8-.8-1.4-1.8-1.4s-1.7.5-1.7 1.2c0 .7.6 1 2.2 1.4 2 .5 3.5 1.2 3.5 3.2 0 1.7-1.2 2.9-2.9 3.3Z"/>'],
             'coupons'   => ['route' => 'admin.coupons.index', 'label' => 'کد تخفیف', 'icon' => '<path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2a2 2 0 0 0 0 6v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-6V7Zm10.5 3h3v2h-3v-2Zm0 4h3v2h-3v-2Z"/>'],
@@ -85,7 +86,7 @@
         // لینک‌هایش موجود باشد؛ لینک‌هایِ بدون مسیرِ ثبت‌شده رد می‌شوند.
         $navGroups = [
             'عمومی'    => ['dashboard', 'users', 'orders', 'wallet', 'sms', 'resellers', 'tickets', 'admins'],
-            'فروشگاه'  => ['gateways', 'panels', 'connectix-accounts', 'crypto', 'coupons', 'custom-plan', 'flash-sales', 'loyalty', 'cards'],
+            'فروشگاه'  => ['gateways', 'panels', 'bundles', 'connectix-accounts', 'crypto', 'coupons', 'custom-plan', 'flash-sales', 'loyalty', 'cards'],
             'ربات'     => ['settings', 'guides', 'appearance', 'broadcast', 'buttons', 'emojis', 'winback', 'notifications', 'features'],
             'حساب'     => ['account', 'security', 'activity'],
         ];

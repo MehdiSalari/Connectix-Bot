@@ -8,6 +8,7 @@ use App\Models\Bundle;
 use App\Models\LocalPlan;
 use App\Models\Panel;
 use App\Models\PlanPanel;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -133,6 +134,9 @@ class PlanPanelService
 
         if ($saved === null && Schema::hasTable('bundles')) {
             Bundle::query()->where('plan_id', $planId)->update(['cache_at' => 0]);
+        }
+        if ($saved === null) {
+            Cache::forget('connectix_bot.seller_plans');
         }
 
         return $saved;
