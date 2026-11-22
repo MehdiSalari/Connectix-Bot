@@ -10,6 +10,7 @@ use App\Enums\WalletOperation;
 use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Models\Client;
+use App\Models\LoyaltyRedemption;
 use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\User;
@@ -642,6 +643,65 @@ class PurchaseFlowTest extends TestCase
             'کد تخفیف با موفقیت اعمال شد',
             implode("\n", $this->sentMessages()),
         );
+    }
+
+    public function test_a_loyalty_percentage_voucher_is_owner_checked_and_applied_to_checkout(): void
+    {
+        $user = $this->makeUser();
+        LoyaltyRedemption::query()->create([
+            'chat_id' => (string) $user->chat_id,
+            'reward_id' => 1,
+            'reward_title' => 'Twenty percent',
+            'points' => 50,
+            'code' => 'LP-TEST1234',
+            'kind' => 'percent',
+            'value' => 20,
+            'plan_id' => null,
+            'expires_at' => now()->addDays(7)->format('Y-m-d H:i:s'),
+            'used_at' => null,
+            'created_at' => now()->format('Y-m-d H:i:s'),
+        ]);
+
+        $this->walkToPayment($user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('LP-TEST1234'), $user);
+
+        $state = $this->state($user);
+        $this->assertSame(UserStateService::ACTION_PAY, $state['action']);
+        $this->assertSame(96_000, $state['final_price']);
+        $this->assertSame('LP-TEST1234', $state['coupon_code']);
+        $this->assertNull(LoyaltyRedemption::query()->where('code', 'LP-TEST1234')->value('used_at'));
+    }
+
+    public function test_a_one_hundred_percent_loyalty_voucher_provisions_without_receipt_and_is_consumed_after_success(): void
+    {
+        $user = $this->makeUser();
+        $redemption = LoyaltyRedemption::query()->create([
+            'chat_id' => (string) $user->chat_id,
+            'reward_id' => 2,
+            'reward_title' => 'Free plan',
+            'points' => 100,
+            'code' => 'LP-FREE1234',
+            'kind' => 'free_plan',
+            'value' => 100,
+            'plan_id' => '11',
+            'expires_at' => now()->addDays(7)->format('Y-m-d H:i:s'),
+            'used_at' => null,
+            'created_at' => now()->format('Y-m-d H:i:s'),
+        ]);
+
+        $this->walkToPayment($user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('LP-FREE1234'), $user);
+
+        $payment = Payment::query()->where('coupon', 'LP-FREE1234')->first();
+        $this->assertNotNull($payment);
+        $this->assertSame(PaymentMethod::Loyalty, $payment->method);
+        $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
+        $this->assertNotNull($redemption->fresh()->used_at);
+        $this->assertDatabaseHas('clients', ['chat_id' => (string) $user->chat_id]);
     }
 
     public function test_an_unknown_coupon_keeps_the_user_in_the_coupon_step(): void

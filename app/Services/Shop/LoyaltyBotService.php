@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace App\Services\Shop;
 
 use App\Models\LoyaltyCode;
-use App\Models\LoyaltyPoint;
 use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyReward;
 use App\Services\Loyalty\LoyaltyAdminService;
+use App\Services\Loyalty\LoyaltyWebAppService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -19,57 +19,9 @@ class LoyaltyBotService
         return Carbon::now('Asia/Tehran')->format('Y-m-d H:i:s');
     }
 
-    public static function earnPoints(int|string $paymentId): void
+    public static function earnPoints(int|string $paymentId, ?bool $isNewAccount = null): void
     {
-        $paymentIdNum = (int) $paymentId;
-        $pdo = DB::connection()->getPdo();
-        $stmt = $pdo->prepare('SELECT * FROM payments WHERE id = ?');
-        $stmt->execute([$paymentIdNum]);
-        $p = $stmt->fetch(\PDO::FETCH_ASSOC);
-        if (! $p) {
-            return;
-        }
-        $isPaid = (string) ($p['is_paid'] ?? '');
-        if (! in_array($isPaid, ['1', '2'], true)) {
-            return;
-        }
-        $method = (string) ($p['method'] ?? '');
-        if ($method === 'loyalty') {
-            return;
-        }
-        if (! LoyaltyAdminService::enabled()) {
-            return;
-        }
-        $chatId = (string) ($p['chat_id'] ?? '');
-        $priceStr = (string) ($p['price'] ?? '0');
-        $priceStr = str_replace(',', '', $priceStr);
-        $price = (int) round((float) $priceStr);
-        if ($price <= 0) {
-            return;
-        }
-        $rate = max(1, (int) LoyaltyAdminService::setting('rate_toman'));
-        $earned = intdiv($price, $rate);
-        if ($earned <= 0) {
-            return;
-        }
-        try {
-            LoyaltyPoint::create([
-                'chat_id' => $chatId,
-                'amount' => $earned,
-                'remaining' => $earned,
-                'type' => 'payment',
-                'ref' => 'pay:'.$paymentIdNum,
-                'note' => 'سفارش '.($p['order_number'] ?? $paymentIdNum),
-                'expires_at' => null,
-                'created_at' => self::now(),
-            ]);
-        } catch (\Throwable $e) {
-            return;
-        }
-        try {
-            tg('sendMessage', ['chat_id' => $chatId, 'text' => '🎉 '.$earned.' امتیاز به حساب شما اضافه شد.']);
-        } catch (\Throwable $e) {
-        }
+        app(LoyaltyWebAppService::class)->onPaymentAccepted($paymentId, $isNewAccount);
     }
 
     public static function getBalance(string|int $chatId): int

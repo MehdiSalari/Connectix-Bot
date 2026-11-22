@@ -9,8 +9,10 @@ use App\Models\LoyaltyPoint;
 use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyReward;
 use App\Models\PanelSetting;
+use App\Services\Telegram\TelegramService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Admin-facing service for the loyalty points (سیستم امتیازدهی) feature.
@@ -331,6 +333,7 @@ class LoyaltyAdminService
                 'type' => $type,
                 'ref' => $ref,
                 'note' => mb_substr($note, 0, 255),
+                'user_note' => $userNote,
                 'expires_at' => $expires,
                 'created_at' => self::now(),
             ]);
@@ -348,7 +351,7 @@ class LoyaltyAdminService
         }
 
         try {
-            DB::transaction(function () use ($chatId, $points, $type, $ref, $note) {
+            DB::transaction(function () use ($chatId, $points, $type, $ref, $note, $userNote) {
                 $rows = LoyaltyPoint::query()
                     ->where('chat_id', $chatId)
                     ->where('amount', '>', 0)
@@ -386,6 +389,7 @@ class LoyaltyAdminService
                     'type' => $type,
                     'ref' => $ref,
                     'note' => mb_substr($note, 0, 255),
+                    'user_note' => $userNote,
                     'expires_at' => null,
                     'created_at' => self::now(),
                 ]);
@@ -399,8 +403,19 @@ class LoyaltyAdminService
 
     private static function notifyDeducted(string $chatId, int $taken, int $balance, ?string $reason): void
     {
-        // In tests, we don't actually send Telegram messages
-        // The actual implementation would call TelegramService
+        try {
+            $text = '⚠️ <b>'.number_format($taken)." امتیاز</b> از حساب شما کسر شد.\n";
+            if ($reason !== null && $reason !== '') {
+                $text .= '📝 دلیل: '.e($reason)."\n";
+            }
+            $text .= '⭐ موجودی امتیاز شما: <b>'.number_format($balance).'</b>';
+            app(TelegramService::class)->sendMessage($chatId, $text, ['parse_mode' => 'HTML']);
+        } catch (\Throwable $exception) {
+            Log::info('Loyalty adjustment notification was not delivered.', [
+                'chat_id' => $chatId,
+                'exception' => class_basename($exception),
+            ]);
+        }
     }
 
     // ------------------------------------------------------------------ stats & history
@@ -558,21 +573,37 @@ class LoyaltyAdminService
 
     public static function markManualDelivered(int $redemptionId, ?int $adminId = null): bool
     {
-        return DB::transaction(function () use ($redemptionId) {
+        $row = DB::transaction(function () use ($redemptionId) {
             $row = LoyaltyRedemption::where('id', $redemptionId)
                 ->where('kind', 'manual')
                 ->whereNull('used_at')
+                ->lockForUpdate()
                 ->first();
 
             if (! $row) {
-                return false;
+                return null;
             }
 
             $row->used_at = self::now();
             $row->save();
 
-            // In real implementation, would send Telegram notification
-            return true;
+            return $row->toArray();
         });
+
+        if ($row === null) {
+            return false;
+        }
+
+        try {
+            $message = "✅ <b>جایزه شما تحویل داده شد</b>\n━━━━━━━━━━━━━━\n🏆 جایزه: <b>".e((string) $row['reward_title'])."</b>\n🎟 کد: <code>".e((string) $row['code'])."</code>\n━━━━━━━━━━━━━━\nاز همراهی شما سپاسگزاریم. 🙏";
+            app(TelegramService::class)->sendMessage((string) $row['chat_id'], $message, ['parse_mode' => 'HTML']);
+        } catch (\Throwable $exception) {
+            Log::info('Loyalty manual-delivery notification was not delivered.', [
+                'redemption_id' => $redemptionId,
+                'exception' => class_basename($exception),
+            ]);
+        }
+
+        return true;
     }
 }

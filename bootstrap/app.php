@@ -43,6 +43,7 @@ return Application::configure(basePath: dirname(__DIR__))
             // initData; admin-session fallback is protected by strict same-origin.
             'api/client_details.php',
             'api/delete_plan.php',
+            'api/loyalty.php',
         ]);
 
         /*

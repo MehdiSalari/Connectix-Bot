@@ -6,10 +6,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Loyalty\LoyaltyWebAppService;
 use App\Services\Telegram\WebAppAuthService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -151,6 +154,47 @@ class WebAppApiController extends Controller
             'status_code' => 200,
             'message' => 'پلن با موفقیت از حساب کاربری شما حذف شد',
         ]);
+    }
+
+    public function loyalty(Request $request, LoyaltyWebAppService $loyalty): JsonResponse
+    {
+        $viewer = $this->auth->viewer($request, 'users', allowAdmin: false);
+        if ($viewer === null || $viewer['via'] !== 'telegram') {
+            return $this->json(['ok' => false, 'error' => 'هویت شما تأیید نشد. وب‌اپ را از داخل تلگرام باز کنید.', 'auth' => false], 401);
+        }
+
+        $chatId = $viewer['chat_id'];
+        if (! User::query()->where('chat_id', $chatId)->exists()) {
+            return $this->json(['ok' => false, 'error' => 'ابتدا ربات را استارت کنید.'], 404);
+        }
+
+        if (! LoyaltyWebAppService::enabled()) {
+            return $this->json(['ok' => true, 'enabled' => false]);
+        }
+
+        $action = $request->input('action', 'summary');
+        $action = is_string($action) ? $action : 'summary';
+        if ($action !== 'summary' && ! Cache::add('loyalty:webapp:'.$chatId, true, 2)) {
+            return $this->json(['ok' => false, 'error' => 'لطفاً چند ثانیه صبر کنید.'], 429);
+        }
+
+        if ($action === 'daily') {
+            $result = $loyalty->claimDaily($chatId);
+
+            return $this->json($result, ! empty($result['ok']) ? 200 : 422);
+        }
+
+        if ($action === 'redeem') {
+            $rewardId = filter_var($request->input('reward_id'), FILTER_VALIDATE_INT);
+            if ($rewardId === false || $rewardId <= 0) {
+                return $this->json(['ok' => false, 'error' => 'جایزه معتبر نیست.'], 400);
+            }
+            $result = $loyalty->redeem($chatId, $rewardId);
+
+            return $this->json($result, ! empty($result['ok']) ? 200 : (! empty($result['pending']) ? 202 : 422));
+        }
+
+        return $this->json($loyalty->summary($chatId));
     }
 
     private function json(array $payload, int $status = 200): JsonResponse

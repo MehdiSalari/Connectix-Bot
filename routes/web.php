@@ -57,6 +57,9 @@ Route::post('/api/client_details.php', [WebAppApiController::class, 'clientDetai
 Route::post('/api/delete_plan.php', [WebAppApiController::class, 'deletePlan'])
     ->middleware('throttle:10,1')
     ->name('api.webapp.delete-plan');
+Route::post('/api/loyalty.php', [WebAppApiController::class, 'loyalty'])
+    ->middleware('throttle:30,1')
+    ->name('api.webapp.loyalty');
 
 Route::get('/bundle-subscription/{key}', fn (string $key) => app(BundleService::class)->subscriptionResponse($key))
     ->where('key', '[A-Za-z0-9_-]{4,64}')

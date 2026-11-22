@@ -15,6 +15,7 @@ use App\Services\Panel\PanelSettingsService;
 use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
+use App\Services\Shop\LoyaltyBotService;
 use App\Services\Telegram\SubscriptionQrDeliveryService;
 use App\Services\Telegram\TelegramService;
 use Illuminate\Support\Facades\DB;
@@ -109,6 +110,7 @@ class ClientProvisioner
                             return $this->resultAfterLostTransition($payment->fresh(), $reason);
                         }
                         $payment->refresh();
+                        $this->awardLoyalty($payment, $isNewAccount);
                         $this->notifyManualDelivery($payment, $reason);
 
                         return ProvisionResult::manualDelivery($payment, $reason);
@@ -229,6 +231,7 @@ class ClientProvisioner
             }
 
             $payment->refresh();
+            $this->awardLoyalty($payment, $isNewAccount);
             try {
                 $this->notifySuccess($payment, $user, $client, $isNewAccount);
             } catch (\Throwable $notificationError) {
@@ -291,6 +294,20 @@ class ClientProvisioner
                     'error' => $exception->getMessage(),
                 ]);
             }
+        }
+    }
+
+    private function awardLoyalty(Payment $payment, bool $isNewAccount): void
+    {
+        try {
+            LoyaltyBotService::earnPoints((int) $payment->id, $isNewAccount);
+        } catch (\Throwable $exception) {
+            // Loyalty is an after-commit side effect and must never turn a
+            // successfully provisioned account into a retryable order.
+            Log::warning('Payment was accepted but loyalty points could not be awarded.', [
+                'payment_id' => $payment->id,
+                'exception' => class_basename($exception),
+            ]);
         }
     }
 

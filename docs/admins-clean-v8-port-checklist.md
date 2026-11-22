@@ -100,7 +100,7 @@
 - [ ] **P5.14** تست‌های ربات برای callback قدیمی، state چندمرحله‌ای، مالکیت، ورودی نامعتبر و ارسال ناموفق Telegram.
 - [~] **P5.15** Local Services: CRUD و پنل محلی موجود است؛ Provision/Sync واقعی و parity با صفحه Legacy باید تکمیل شود.
 - [~] **P5.16** Features: مدیریت و نمایش پایه وجود دارد؛ رفتارهای متصل به پنل/کاربر و همه گزینه‌های نسخه v8 باید تطبیق داده شوند.
-- [~] **P5.17** Loyalty: امتیاز پایه خرید وجود دارد؛ پاداش خرید اول/تمدید، انواع Reward، FIFO expiry و Daily Check-in نمونه کامل نیست.
+- [~] **P5.17** Loyalty: تنظیمات، امتیاز خرید/اولین خرید/تمدید، ledger با انقضا و مصرف FIFO، Daily Check-in با سقف ماه شمسی، تمام انواع Reward (`percent`/`fixed`/`free_plan`/`auto_plan`/`code_list`/`manual`)، voucher مالک‌محور و محدودیت ماهانه/موجودی، تنظیم دستی ادمین با دلیل خصوصی/قابل‌نمایش و تحویل دستی منتقل و تست شده‌اند. API وب‌اپ در P6.14 ثبت است. قفل ردیف User برای serialize کردن عملیات همان کاربر اضافه شده؛ پذیرش واقعی MySQL چند worker هنوز لازم است.
 - [ ] **P5.18** مهاجرت Reply Keyboard قدیمی: Legacy `LegacyKeyboardService` دکمهٔ persistent سبز «شروع مجدد»، تشخیص متن با emoji، ثبت یک‌باره در `reply_kb_state` و ارسال مجدد در ورودی ناشناخته را دارد؛ Laravel `KeyboardFactory` فعلی inline keyboard می‌سازد و مهاجرت reply keyboard/state را ندارد. تست یک‌بار نصب، retry ارسال ناموفق، تشخیص متن با emoji، force install و عدم spam لازم است.
 
 ## Phase 6 — ابزارهای ادمین، انتشار و پایش
@@ -113,12 +113,12 @@
 - [ ] **P6.6** Backup فایل‌ها: Legacy `FilesBackupService` فایل‌ها/config/assets را با allowlist بسته‌بندی می‌کند؛ Laravel معادل ندارد.
 - [ ] **P6.7** Restore دیتابیس/فایل‌ها: Legacy `DbRestoreService` تحلیل SQL، snapshot قبل از restore و rollback امن دارد؛ Laravel restore/preview/rollback/route/test ندارد.
 - [ ] **P6.8** FloodGuard: Legacy `FloodGuard` rate/flood control ورودی و عملیات را پیاده می‌کند؛ middleware/service متناظر در Laravel پیدا نشد؛ rate limit فعلی Login/Webhook جایگزین کامل نیست.
-- [~] **P6.9** `Telegram/WebAppAuthService` اعتبارسنجی HMAC `initData`، حداکثر عمر ۲۴ ساعت، رد تاریخ آینده، permission ادمین و same-origin را پیاده می‌کند؛ مالکیت Client هم از `chat_id` یا `users.chat_id` بررسی می‌شود. تست `WebAppAuthTest` (۸ تست) سبز است؛ UI کامل WebApp و endpoint loyalty هنوز باقی است.
+- [~] **P6.9** `Telegram/WebAppAuthService` اعتبارسنجی HMAC `initData`، حداکثر عمر ۲۴ ساعت، رد تاریخ آینده، permission ادمین و same-origin را پیاده می‌کند؛ مالکیت Client هم از `chat_id` یا `users.chat_id` بررسی می‌شود. تست `WebAppAuthTest` (۸ تست) سبز است؛ UI کامل `users/profile.php` هنوز باقی است.
 - [~] **P6.10** PostConfig settings/renderer و callerهای خرید، تمدید، تست رایگان و Gift پیاده شد؛ تست‌های HTTP fake شامل context gating، placeholder، button style fallback، HTML fallback و عدم retry در transport failure هستند. پوشش همه callerهای v8 و تست live Telegram باقی است.
 - [ ] **P6.11** بررسی Setup/Upgrade: Backup قبل از تغییر، حفظ مقدارهای خالی، Migration idempotent و قفل نصب.
 - [ ] **P6.12** تست مجوزها، SSRF/Path Traversal, CSRF, XSS, IDOR, archive traversal, restore failure و rate limits.
 - [ ] **P6.13** AutoTick: Legacy `AutoTick` کارهای due را در مسیرهای bot/panel اجرا می‌کند؛ Laravel معادل trigger/worker ندارد.
-- [~] **P6.14** endpointهای سازگار `/api/client_details.php` و `/api/delete_plan.php` اضافه شدند. جزئیات زنده فقط پس از HMAC/ownership ارائه می‌شود و در خطای provider فقط snapshot محلی همان مالک برمی‌گردد؛ حذف ابتدا روی remote انجام می‌شود و در شکست، رکورد محلی حفظ می‌شود. دسترسی Admin فقط با permission `users` و same-origin مجاز است. `/api/loyalty.php` و UI کامل WebApp هنوز پیاده نشده‌اند.
+- [~] **P6.14** endpointهای سازگار `/api/client_details.php`، `/api/delete_plan.php` و `/api/loyalty.php` اضافه شدند. جزئیات زنده فقط پس از HMAC/ownership ارائه می‌شود و در خطای provider فقط snapshot محلی همان مالک برمی‌گردد؛ حذف ابتدا روی remote انجام می‌شود و در شکست، رکورد محلی حفظ می‌شود. Loyalty summary/redeem/daily، reward catalog/history/codes، code-list/manual/auto-plan و voucher/payment earn hooks متصل‌اند. عملیات روزانه و redeem با قفل ردیف User serialize می‌شوند تا سقف ماهانه و redemptionهای همان کاربر روی MySQL رعایت شوند؛ SQLite تستی اثبات MySQL نیست. دسترسی Admin فقط با permission `users` و same-origin مجاز است. UI کامل `users/profile.php` هنوز باقی است.
 - [ ] **P6.15** تخصیص/ورود ایموجی: `EmojiAssignService`، `EmojiPackImportService` و `emojis/api.php` علاوه بر CRUD، مسیر begin/poll/cancel/preview/apply/clear و دریافت پک از Telegram دارند؛ CRUD و import-pack لاراول معادل کامل این workflow نیست.
 - [ ] **P6.16** پیوست تیکت: عکس/ویس/فایل از Bot و پنل، ذخیره امن و stream با احراز دسترسی از `tickets/attachment.php`؛ تست MIME، سقف حجم، ownership و عدم افشای Bot token لازم است.
 - [~] **P6.17** PostConfig و GlassButtons برای پیام پس از provision پیاده شدند؛ TicketButtonService و تزریق دکمه به Ticket/ChannelPost/Guide/Broadcast و parity کامل GlassButtons هنوز ناقص است.
@@ -148,7 +148,7 @@
 
 ## وضعیت جاری
 
-**Current Phase:** `Phase 3/5 — Gift Cards و PostConfig/GlassButtons`
+**Current Phase:** `Phase 4/5 — WebApp/Loyalty و بستن gapهای v8`
 
 **Status:** `IN PROGRESS`
 
@@ -160,4 +160,8 @@
 
 **Extra Traffic verification (2026-11-23):** `ExtraTrafficTest`: `12 passed (62 assertions)`؛ regression ترکیبی Extra Traffic/Bundle/Panel/Admin/Cron: `59 passed (368 assertions)`؛ Pint و diff-check موفق. مسیر partial mutation (موفقیت `setLimit` و rejection در `setEnabled`) به manual review می‌رود و بازپرداخت خودکار نمی‌شود.
 
-**Next Step:** پس از commit مستقل Gift/PostConfig، بازبینی و تثبیت Extra Traffic را انجام بده؛ سپس از gapهای P6 (WebAppAuth، ChannelPost/PublicSalesChannel، Backup/Restore، monitoring، GatewayReport، Emoji import، Ticket attachments و LegacyKeyboard) به ترتیب ریسک و وابستگی جلو برو. قابلیت‌های وابسته به MySQL و API زنده تا پذیرش واقعی Partial می‌مانند.
+**WebApp/Loyalty verification (2026-11-23):** regression ترکیبی WebApp/Loyalty/Purchase: `76 passed (307 assertions)`؛ Pint و diff-check موفق. Migration `2026_11_23_000003_add_loyalty_redemption_delivery_columns.php` برای `delivered_code` و `user_note` ساخته شد؛ روی دیتابیس واقعی اجرا نشده است. WebApp profile UI، MySQL concurrency و live Telegram/Seller API باقی است.
+
+**Loyalty concurrency hardening (2026-11-23):** قفل ردیف `users.chat_id` در تراکنش redeem و daily claim اضافه شد تا مانند `dbLockRun` نسخه v8، درخواست‌های همان کاربر سریالی شوند؛ pending auto-plan نیز داخل تراکنش دوباره بررسی می‌شود. رگرسیون WebApp/Loyalty/Purchase اکنون `77 passed (311 assertions)` است؛ Pint و diff-check موفق. این تست‌ها SQLite هستند و صحت قفل MySQL چند worker را اثبات نمی‌کنند.
+
+**Next Step:** تکمیل UI وب‌اپ `users/profile.php` و بررسی تمام مسیرهای earning/settlement؛ سپس gapهای P6 (ChannelPost/PublicSalesChannel، Backup/Restore، monitoring، GatewayReport، Emoji import، Ticket attachments و LegacyKeyboard) به ترتیب ریسک و وابستگی. قابلیت‌های وابسته به MySQL و API زنده تا پذیرش واقعی Partial می‌مانند.

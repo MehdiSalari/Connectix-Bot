@@ -4,14 +4,22 @@ declare(strict_types=1);
 
 namespace App\Telegram\Handlers;
 
+use App\Enums\PaymentMethod;
+use App\Models\Payment;
 use App\Models\User;
 use App\Services\Coupon\CouponService;
+use App\Services\Loyalty\LoyaltyWebAppService;
+use App\Services\Payment\PaymentService;
+use App\Services\Purchase\ClientProvisioner;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
 use App\Telegram\Contracts\UpdateHandler;
 use App\Telegram\TelegramUpdate;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * The coupon code step of the checkout.
@@ -27,7 +35,10 @@ class CouponHandler implements UpdateHandler
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly CouponService $coupons,
+        private readonly LoyaltyWebAppService $loyalty,
+        private readonly PaymentService $payments,
         private readonly PurchaseService $purchase,
+        private readonly ClientProvisioner $provisioner,
         private readonly MessageFactory $messages,
         private readonly UserStateService $state,
     ) {}
@@ -46,6 +57,33 @@ class CouponHandler implements UpdateHandler
         $state = $this->state->get($user) ?? [];
 
         $code = trim((string) $update->text());
+
+        $loyaltyCode = $this->loyalty->lookup($code);
+        if ($loyaltyCode !== null) {
+            [$valid, $error, $virtualCoupon] = $this->loyalty->validateForUse($loyaltyCode, (string) $user->chat_id, $state['plan'] ?? null);
+            if (! $valid || $virtualCoupon === null) {
+                $this->reject($user, $error ?? CouponService::ERROR_INVALID, (string) ($state['price'] ?? ''));
+
+                return;
+            }
+
+            $result = $this->coupons->apply($virtualCoupon, (string) ($state['price'] ?? ''));
+            if (! $result->isUsable()) {
+                $this->reject($user, CouponService::ERROR_NO_DISCOUNT_VALUE, (string) ($state['price'] ?? ''));
+
+                return;
+            }
+
+            if ($result->finalPrice <= 0) {
+                $this->completeFreeLoyaltyPurchase($user, $state, $code);
+
+                return;
+            }
+
+            $this->accept($user, $state, $result->finalPrice, $code, $result->originalPrice, $result->discountAmount);
+
+            return;
+        }
 
         $reason = $this->coupons->rejectionReason($code, $state['plan'] ?? null);
 
@@ -72,6 +110,85 @@ class CouponHandler implements UpdateHandler
         }
 
         $this->accept($user, $state, $result->finalPrice, $result->couponCode, $result->originalPrice, $result->discountAmount);
+    }
+
+    /** A 100% loyalty voucher follows the legacy direct-delivery path, not receipt upload. */
+    private function completeFreeLoyaltyPurchase(User $user, array $state, string $code): void
+    {
+        $clientId = $this->purchase->resolveClientId($state);
+        if ($clientId === null) {
+            $this->reject($user, 'اکانت مورد نظر پیدا نشد؛ لطفاً دوباره انتخاب کنید.', (string) ($state['price'] ?? ''));
+
+            return;
+        }
+
+        $existing = Payment::query()->where('chat_id', (string) $user->chat_id)->where('coupon', $code)->latest('id')->first();
+        if ($existing !== null && $existing->is_paid?->isDecided()) {
+            if ($existing->is_paid->value === '1') {
+                $this->reject($user, 'این کد قبلاً استفاده شده است.', (string) ($state['price'] ?? ''));
+
+                return;
+            }
+            $existing = null;
+        }
+
+        if ($existing !== null && in_array((string) $existing->provisioning_status, [
+            Payment::PROVISIONING_PROCESSING,
+            Payment::PROVISIONING_MANUAL_REVIEW,
+            Payment::PROVISIONING_COMPLETED,
+        ], true)) {
+            $this->reject($user, 'وضعیت سفارش قبلی با این کد هنوز مشخص نشده است؛ از ثبت دوباره خودداری کنید.', (string) ($state['price'] ?? ''));
+
+            return;
+        }
+
+        if ($existing !== null) {
+            $samePlan = (string) $existing->plan_id === (string) ($state['plan'] ?? '');
+            $sameClient = (string) $existing->client_id === (string) $clientId
+                || ((string) $clientId === 'new'
+                    && in_array((string) $existing->provisioning_stage, [Payment::PROVISIONING_STAGE_CLIENT_CREATED, Payment::PROVISIONING_STAGE_PLAN_ADDED], true));
+            if (! $samePlan || ! $sameClient) {
+                $this->reject($user, 'این کد به سفارش قبلی دیگری متصل است؛ برای جلوگیری از ثبت یا تحویل تکراری با پشتیبانی تماس بگیرید.', (string) ($state['price'] ?? ''));
+
+                return;
+            }
+        }
+
+        $payment = $existing ?? $this->payments->create(
+            chatId: $user->chat_id,
+            clientId: $clientId,
+            planId: (string) ($state['plan'] ?? ''),
+            price: 0,
+            method: PaymentMethod::Loyalty,
+            coupon: $code,
+        );
+
+        if ($payment === null) {
+            $this->reject($user, 'ثبت سفارش رایگان انجام نشد؛ لطفاً دوباره تلاش کنید.', (string) ($state['price'] ?? ''));
+
+            return;
+        }
+
+        $this->state->clear($user);
+        try {
+            $this->provisioner->provision($payment);
+        } catch (Throwable $exception) {
+            DB::transaction(function () use ($payment): void {
+                $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->first();
+                if ($locked !== null && ! $locked->is_paid->isDecided()
+                    && ! in_array((string) $locked->provisioning_status, [Payment::PROVISIONING_COMPLETED, Payment::PROVISIONING_MANUAL_REVIEW], true)) {
+                    $locked->forceFill([
+                        'provisioning_status' => Payment::PROVISIONING_MANUAL_REVIEW,
+                        'provisioning_error' => 'Unexpected exception while processing a free loyalty purchase; operator review required.',
+                    ])->save();
+                }
+            });
+            Log::warning('Free loyalty purchase threw unexpectedly; automatic retry frozen.', [
+                'payment_id' => $payment->id,
+                'exception' => class_basename($exception),
+            ]);
+            $this->telegram->sendMessage($user->chat_id, 'وضعیت تحویل سفارش نیازمند بررسی پشتیبانی است؛ لطفاً درخواست را دوباره ثبت نکنید.');
+        }
     }
 
     /**
