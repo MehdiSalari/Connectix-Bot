@@ -10,6 +10,7 @@ use App\Services\Connectix\ConnectixService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
+use App\Services\Telegram\SubscriptionQrDeliveryService;
 use App\Services\Telegram\TelegramService;
 use App\Telegram\Contracts\UpdateHandler;
 use App\Telegram\TelegramUpdate;
@@ -33,12 +34,15 @@ class AccountHandler implements UpdateHandler
 
     private const DETAIL_PREFIX = 'showClient_';
 
+    private const QR_PREFIX = 'showqr_';
+
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly PurchaseService $purchase,
         private readonly ConnectixService $connectix,
         private readonly PlanService $plans,
         private readonly MessageFactory $messages,
+        private readonly SubscriptionQrDeliveryService $qrDelivery,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -49,7 +53,9 @@ class AccountHandler implements UpdateHandler
             return false;
         }
 
-        return $data === self::MENU || str_starts_with($data, self::DETAIL_PREFIX);
+        return $data === self::MENU
+            || str_starts_with($data, self::DETAIL_PREFIX)
+            || str_starts_with($data, self::QR_PREFIX);
     }
 
     public function handle(TelegramUpdate $update, User $user): void
@@ -58,6 +64,12 @@ class AccountHandler implements UpdateHandler
 
         if ($data === self::MENU) {
             $this->showList($update, $user);
+
+            return;
+        }
+
+        if (str_starts_with($data, self::QR_PREFIX)) {
+            $this->sendClientQr($update, $user, substr($data, strlen(self::QR_PREFIX)));
 
             return;
         }
@@ -159,6 +171,10 @@ class AccountHandler implements UpdateHandler
             : ['text' => '🛒 | خرید اشتراک برای این اکانت', 'callback_data' => 'renew_acc:'.$username.':accounts'];
 
         $rows = [
+            ...(! empty($data['subscription_link']) ? [[[
+                'text' => '🔳 | نمایش QR کد اتصال',
+                'callback_data' => self::QR_PREFIX.$clientId,
+            ]]] : []),
             [$action],
             [
                 ['text' => '🏡 | خانه', 'callback_data' => 'main_menu'],
@@ -167,6 +183,37 @@ class AccountHandler implements UpdateHandler
         ];
 
         $this->render($update, $user, $this->detailText($data, $activePlan, $queuedPlans), $rows);
+    }
+
+    /** Send the account subscription as a locally generated QR, never via a public image API. */
+    private function sendClientQr(TelegramUpdate $update, User $user, string $clientId): void
+    {
+        $client = Client::query()->find($clientId);
+
+        if ($client === null || (string) $client->chat_id !== (string) $user->chat_id) {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'این اکانت به حساب تلگرام شما متصل نیست.');
+
+            return;
+        }
+
+        $data = $this->connectix->getClientData($clientId);
+        $link = (string) ($data['subscription_link'] ?? '');
+
+        if ($link === '') {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'لینک سابسکریپشن برای این اکانت موجود نیست.');
+
+            return;
+        }
+
+        $delivery = $this->qrDelivery->send((string) $user->chat_id, $link);
+
+        if ($delivery === true) {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), '📱 کد QR ارسال شد.', false);
+        } elseif ($delivery === false) {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'ارسال QR ممکن نشد؛ لینک اشتراک ارسال شد.', false);
+        } else {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'ارسال QR و لینک ناموفق بود؛ کمی بعد تلاش کنید.');
+        }
     }
 
     /**

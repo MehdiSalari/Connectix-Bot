@@ -13,6 +13,7 @@ use App\Services\Connectix\ConnectixService;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
+use App\Services\Telegram\SubscriptionQrDeliveryService;
 use App\Services\Telegram\TelegramService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -42,6 +43,7 @@ class ClientProvisioner
         private readonly TelegramService $telegram,
         private readonly PanelSettingsService $settings,
         private readonly CustomPlanProvisioningService $customPlans,
+        private readonly SubscriptionQrDeliveryService $qrDelivery,
     ) {}
 
     /**
@@ -430,6 +432,10 @@ class ClientProvisioner
         }
 
         $this->send((string) $user->chat_id, $text);
+
+        if ($isNewAccount && isset($client['subscription_link'])) {
+            $this->qrDelivery->send((string) $user->chat_id, (string) $client['subscription_link']);
+        }
     }
 
     /**

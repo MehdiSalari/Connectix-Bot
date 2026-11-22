@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Plan\PlanService;
 use App\Services\Telegram\MessageFactory;
+use App\Services\Telegram\SubscriptionQrDeliveryService;
 use App\Services\Telegram\TelegramService;
 use App\Telegram\Contracts\UpdateHandler;
 use App\Telegram\TelegramUpdate;
@@ -34,6 +35,7 @@ class FreeTestHandler implements UpdateHandler
         private readonly PlanService $plans,
         private readonly ConnectixService $connectix,
         private readonly MessageFactory $messages,
+        private readonly SubscriptionQrDeliveryService $qrDelivery,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -363,6 +365,10 @@ class FreeTestHandler implements UpdateHandler
             [['text' => '📦 | اکانت های من', 'callback_data' => 'accounts']],
             [['text' => '↪️ | بازگشت', 'callback_data' => 'main_menu']],
         ];
+
+        if ($sublink !== '') {
+            $this->qrDelivery->send((string) $user->chat_id, $sublink);
+        }
 
         $this->render($update, $user, $this->messages->make('test_created').$body, $rows);
     }

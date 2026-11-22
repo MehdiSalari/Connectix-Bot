@@ -180,12 +180,52 @@ class AccountMenuTest extends TestCase
 
         $this->assertSame(
             [
+                '🔳 | نمایش QR کد اتصال|showqr_local-uuid',
                 '📆 | رزرو اشتراک جدید برای این اکانت|renew_acc:acme-user:accounts',
                 '🏡 | خانه|main_menu',
                 '↪️ | بازگشت|accounts',
             ],
             $labels,
         );
+    }
+
+    public function test_the_account_qr_callback_uploads_a_local_png_and_acknowledges_the_user(): void
+    {
+        $user = $this->makeUser();
+        $this->makeClient($user);
+
+        $this->handle('showqr_local-uuid', $user);
+
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
+            && $request->isMultipart());
+
+        $this->assertSame('📱 کد QR ارسال شد.', $this->lastAlert());
+    }
+
+    public function test_the_account_qr_callback_does_not_disclose_another_users_subscription(): void
+    {
+        $user = $this->makeUser();
+        $other = $this->makeUser(777);
+        $this->makeClient($other, 'foreign-uuid', 'foreign-user');
+
+        $this->handle('showqr_foreign-uuid', $user);
+
+        $this->assertSame('این اکانت به حساب تلگرام شما متصل نیست.', $this->lastAlert());
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/sendPhoto'));
+    }
+
+    public function test_qr_generation_failure_falls_back_to_the_subscription_link(): void
+    {
+        $user = $this->makeUser();
+        $this->makeClient($user);
+        $this->panelClient['subscription_link'] = 'https://sub.example/'.str_repeat('x', 300);
+
+        $this->handle('showqr_local-uuid', $user);
+
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && str_contains((string) ($request['text'] ?? ''), 'لینک اشتراک شما:')
+            && str_contains((string) ($request['text'] ?? ''), str_repeat('x', 300)));
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/sendPhoto'));
     }
 
     public function test_the_detail_page_offers_a_purchase_when_no_plan_is_running(): void

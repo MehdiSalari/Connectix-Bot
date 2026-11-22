@@ -97,6 +97,12 @@ class TelegramService
         ], $params));
     }
 
+    /** Upload a locally generated photo without sending it to an image host. */
+    public function sendPhotoFile(int|string $chatId, string $filePath, array $params = []): array
+    {
+        return $this->sendMultipart('sendPhoto', $chatId, 'photo', $filePath, $params);
+    }
+
     /**
      * Upload a local video file.
      *

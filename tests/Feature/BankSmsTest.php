@@ -400,7 +400,8 @@ class BankSmsTest extends TestCase
         $payment = Payment::query()->firstOrFail();
 
         $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
-        $this->assertSame(0, $this->sendPhotoCount(), 'no receipt should be forwarded to the admins');
+        $this->assertSame(1, $this->sendPhotoCount(), 'the new account subscription QR should be sent to the buyer, not forwarded as a receipt');
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto') && $request->isMultipart());
 
         // The account was provisioned and the buyer was told about it.
         $this->assertStringContainsString('اکانت شما با موفقیت ایجاد شد.', implode("\n", $this->sentMessages()));
