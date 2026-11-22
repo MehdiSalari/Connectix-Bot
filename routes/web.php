@@ -36,6 +36,7 @@ use App\Http\Controllers\Admin\AdminUserController;
 use App\Http\Controllers\Admin\AdminWalletTransactionController;
 use App\Http\Controllers\Admin\AdminWinbackController;
 use App\Http\Controllers\Api\WebAppApiController;
+use App\Http\Controllers\Api\WebAppProfileController;
 use App\Http\Controllers\Bank\BankSmsController;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Http\Controllers\Setup\SetupWizardController;
@@ -60,6 +61,18 @@ Route::post('/api/delete_plan.php', [WebAppApiController::class, 'deletePlan'])
 Route::post('/api/loyalty.php', [WebAppApiController::class, 'loyalty'])
     ->middleware('throttle:30,1')
     ->name('api.webapp.loyalty');
+Route::get('/users/profile.php', [WebAppProfileController::class, 'show'])
+    ->middleware('throttle:60,1')
+    ->name('webapp.profile');
+Route::get('/app.php', [WebAppProfileController::class, 'landing'])
+    ->middleware('throttle:60,1')
+    ->name('webapp.landing');
+Route::post('/api/profile.php', [WebAppProfileController::class, 'data'])
+    ->middleware('throttle:60,1')
+    ->name('api.webapp.profile');
+Route::post('/api/profile_wallet.php', [WebAppProfileController::class, 'createWallet'])
+    ->middleware('throttle:10,1')
+    ->name('api.webapp.profile-wallet');
 
 Route::get('/bundle-subscription/{key}', fn (string $key) => app(BundleService::class)->subscriptionResponse($key))
     ->where('key', '[A-Za-z0-9_-]{4,64}')

@@ -44,6 +44,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'api/client_details.php',
             'api/delete_plan.php',
             'api/loyalty.php',
+            'api/profile.php',
+            'api/profile_wallet.php',
         ]);
 
         /*
