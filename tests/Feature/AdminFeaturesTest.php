@@ -9,6 +9,7 @@ use App\Models\Admin;
 use App\Models\User;
 use App\Models\WelcomeCreditLog;
 use App\Services\Features\DbBackupAdminService;
+use App\Services\Features\ExtraTrafficService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -249,6 +250,37 @@ class AdminFeaturesTest extends TestCase
             ->assertOk();
 
         $this->assertSame('03:00', DbBackupAdminService::get()['time']);
+    }
+
+    public function test_extra_traffic_settings_are_saved_and_shown_with_recent_orders(): void
+    {
+        $this->postingAs()
+            ->post(route('admin.features.store'), [
+                'form' => 'extra_traffic',
+                'xtra_enabled' => '1',
+                'xtra_packs' => [
+                    ['gb' => '5', 'price' => '25000'],
+                    ['gb' => '10', 'price' => '40000'],
+                ],
+            ])
+            ->assertOk()
+            ->assertSee('تنظیمات حجم اضافه ذخیره شد.');
+
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'xtra_on', 'setting_value' => '1']);
+        $this->assertSame([
+            ['gb' => 5.0, 'price' => 25000],
+            ['gb' => 10.0, 'price' => 40000],
+        ], app(ExtraTrafficService::class)->packs());
+
+        $this->postingAs(AdminRole::Editor)
+            ->post(route('admin.features.store'), [
+                'form' => 'extra_traffic',
+                'xtra_enabled' => '0',
+                'xtra_packs' => [],
+            ])
+            ->assertForbidden();
+
+        $this->assertSame('1', DB::table('panel_settings')->where('setting_key', 'xtra_on')->value('setting_value'));
     }
 
     // -----------------------------------------------------------------

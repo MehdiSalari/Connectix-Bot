@@ -4,6 +4,7 @@ use App\Console\Commands\PruneCommand;
 use App\Console\Commands\SyncClientsCommand;
 use App\Console\Commands\SyncUserProfilesCommand;
 use App\Services\Features\DbBackupAdminService;
+use App\Services\Features\ExtraTrafficService;
 use App\Services\Notifications\NotificationBotService;
 use App\Services\Panels\BundleService;
 use App\Services\Telegram\TelegramService;
@@ -102,4 +103,10 @@ Schedule::call(fn () => app(BundleService::class)->syncDue(50))
 Schedule::call(fn () => app(BundleService::class)->syncHotDue(30))
     ->name('bundle-hot-sync')
     ->everyTwentySeconds()
+    ->withoutOverlapping();
+
+// Freeze abandoned extra-traffic mutations for operator reconciliation; never retry them.
+Schedule::call(fn () => app(ExtraTrafficService::class)->reconcileStaleProcessing())
+    ->name('extra-traffic-reconcile')
+    ->everyMinute()
     ->withoutOverlapping();

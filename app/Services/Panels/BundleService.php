@@ -748,6 +748,62 @@ class BundleService
         return ['ok' => true, 'members_reset' => $done];
     }
 
+    /** Increase the pooled entitlement, then reconcile every member cap immediately. */
+    public function addTraffic(string $clientId, int $bytes): array
+    {
+        if ($bytes < 1) {
+            throw new PanelDriverException('حجم اضافه معتبر نیست.', 422);
+        }
+
+        $bundle = $this->findMutable($clientId);
+        if (! in_array($bundle->status, ['active', 'limited'], true) || (int) $bundle->total_bytes <= 0) {
+            throw new PanelDriverException('این Bundle فعال یا دارای محدودیت ترافیک قابل افزایش نیست.', 409);
+        }
+
+        // Refresh usage before changing the pool. A partial GET snapshot must
+        // never be used to calculate a member's new remote cap.
+        if (! $this->syncBundle((int) $bundle->id)) {
+            throw new PanelDriverException('وضعیت همه اعضای Bundle خوانده نشد؛ خرید حجم انجام نشد.', 503);
+        }
+
+        DB::transaction(function () use ($bundle, $bytes): void {
+            $locked = Bundle::query()->lockForUpdate()->find($bundle->id);
+            if ($locked === null || ! in_array($locked->status, ['active', 'limited'], true) || (int) $locked->total_bytes <= 0) {
+                throw new PanelDriverException('وضعیت Bundle هنگام خرید تغییر کرده است.', 409);
+            }
+
+            $locked->forceFill([
+                'total_bytes' => (int) $locked->total_bytes + $bytes,
+                'status' => 'active',
+                'cache_at' => 0,
+            ])->save();
+        });
+
+        // A failed/partial post-update reconciliation is not safe to refund:
+        // one or more panel caps may already have been changed.
+        if (! $this->syncBundle((int) $bundle->id)) {
+            $fresh = Bundle::query()->with('members')->find((int) $bundle->id);
+            if ($fresh !== null && $fresh->status !== 'manual_review') {
+                $this->markReview($fresh, null, 'add_traffic', 'افزایش سهمیه ثبت شد اما همگام‌سازی همه سقف‌های پنل تأیید نشد.');
+            }
+
+            throw new PanelDriverException('افزایش حجم Bundle کامل تأیید نشد؛ سرویس برای بررسی دستی متوقف شد.', 502, true);
+        }
+
+        $fresh = Bundle::query()->with('members')->find((int) $bundle->id);
+        $remaining = max(0, (int) $fresh->total_bytes - (int) $fresh->used_bytes);
+        foreach ($fresh->members as $member) {
+            $desired = min((int) $fresh->total_bytes, (int) $member->used_bytes + $remaining);
+            if ($member->remote_key === null || $member->state !== 'ok' || (int) $member->limit_bytes < $desired) {
+                $this->markReview($fresh, $member, 'add_traffic', 'سقف جدید تمام اعضای Bundle روی پنل تأیید نشد.');
+
+                throw new PanelDriverException('افزایش حجم همه اعضای Bundle تأیید نشد؛ بررسی دستی لازم است.', 502, true);
+            }
+        }
+
+        return ['ok' => true, 'total_bytes' => (int) $fresh->total_bytes];
+    }
+
     /** Extend every existing member by the same number of days. */
     public function extendDays(string $clientId, int $days): array
     {
@@ -983,7 +1039,7 @@ class BundleService
                     try {
                         $member = $this->claimMemberOperation($bundle, $member, 'set_limit', 'limiting');
                         $this->panels->accountDriver((int) $member->panel_id)->setLimit((string) $member->remote_key, $desiredLimit);
-                        $member->forceFill(['limit_bytes' => $desiredLimit, 'last_error' => null, 'pending_operation' => null, 'operation_started_at' => null])->save();
+                        $member->forceFill(['state' => 'ok', 'limit_bytes' => $desiredLimit, 'last_error' => null, 'pending_operation' => null, 'operation_started_at' => null])->save();
                     } catch (PanelDriverException $exception) {
                         if ($exception->ambiguous) {
                             $this->markReview($bundle, $member, 'set_limit', $exception->getMessage());
@@ -1008,7 +1064,7 @@ class BundleService
                     try {
                         $member = $this->claimMemberOperation($bundle, $member, 'set_enabled', 'updating');
                         $this->panels->accountDriver((int) $member->panel_id)->setEnabled((string) $member->remote_key, ! $wantOff);
-                        $member->forceFill(['is_off' => $wantOff, 'last_error' => null, 'pending_operation' => null, 'operation_started_at' => null])->save();
+                        $member->forceFill(['state' => 'ok', 'is_off' => $wantOff, 'last_error' => null, 'pending_operation' => null, 'operation_started_at' => null])->save();
                     } catch (PanelDriverException $exception) {
                         if ($exception->ambiguous) {
                             $this->markReview($bundle, $member, 'set_enabled', $exception->getMessage());

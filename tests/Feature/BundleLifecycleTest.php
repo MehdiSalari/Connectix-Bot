@@ -386,6 +386,40 @@ class BundleLifecycleTest extends TestCase
         ]);
     }
 
+    public function test_add_traffic_increases_bundle_pool_and_reconciles_every_member_limit(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $gb = 1073741824;
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('6', 32), 'username' => 'bundle-user', 'chat_id' => '555',
+            'plan_id' => $plan->id, 'primary_panel_id' => $primary->id, 'plan_title' => 'Gold',
+            'total_bytes' => 10 * $gb, 'expire_ts' => time() + 86400, 'devices' => 2, 'status' => 'active',
+        ]);
+        $bundle->members()->create([
+            'panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'ok',
+            'used_bytes' => $gb, 'limit_bytes' => 9 * $gb,
+        ]);
+        $bundle->members()->create([
+            'panel_id' => $secondary->id, 'remote_key' => 'remote-secondary', 'state' => 'ok',
+            'used_bytes' => $gb, 'limit_bytes' => 9 * $gb,
+        ]);
+        $firstDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $secondDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        foreach ([[$firstDriver, 'remote-primary'], [$secondDriver, 'remote-secondary']] as [$driver, $remote]) {
+            $driver->shouldReceive('get')->twice()->with($remote)->andReturn(['used' => $gb, 'sub' => '']);
+            $driver->shouldReceive('setLimit')->once()->with($remote, 14 * $gb);
+        }
+        $panels->shouldReceive('accountDriver')->with((int) $primary->id)->times(3)->andReturn($firstDriver);
+        $panels->shouldReceive('accountDriver')->with((int) $secondary->id)->times(3)->andReturn($secondDriver);
+
+        $result = (new BundleService($panels, $mapping))->addTraffic('BN'.$bundle->id, 5 * $gb);
+
+        $this->assertSame(['ok' => true, 'total_bytes' => 15 * $gb], $result);
+        $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'total_bytes' => 15 * $gb, 'status' => 'active']);
+        $this->assertSame(14 * $gb, (int) $bundle->members()->first()->limit_bytes);
+        $this->assertSame(14 * $gb, (int) $bundle->members()->orderByDesc('id')->first()->limit_bytes);
+    }
+
     /** @return array{LocalPlan, Panel, Panel, PanelNodeService, PlanPanelService} */
     private function fixture(): array
     {

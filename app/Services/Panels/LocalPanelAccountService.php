@@ -232,6 +232,56 @@ class LocalPanelAccountService
         return ['ok' => true];
     }
 
+    /** Add traffic to a finite local account without retrying an uncertain write. */
+    public function addTraffic(string $clientId, int $bytes): array
+    {
+        if ($bytes < 1) {
+            throw new PanelDriverException('حجم اضافه معتبر نیست.', 422);
+        }
+        if (BundleService::bundleIdOf($clientId) !== null) {
+            return $this->bundles->addTraffic($clientId, $bytes);
+        }
+
+        $parsed = $this->parseClientId($clientId);
+        if ($parsed === null) {
+            throw new PanelDriverException('شناسه اکانت محلی معتبر نیست.', 404);
+        }
+
+        $panel = Panel::query()->find($parsed[0]);
+        if ($panel === null || ! $panel->is_active) {
+            throw new PanelDriverException('پنل اکانت محلی فعال یا در دسترس نیست.', 409);
+        }
+
+        $driver = $this->panels->accountDriver($parsed[0]);
+        $account = $driver->get($parsed[1]);
+        if ($account === null) {
+            throw new PanelDriverException('اکانت روی پنل پیدا نشد.', 404);
+        }
+
+        $limit = max(0, (int) ($account['limit'] ?? 0));
+        if ($limit <= 0) {
+            throw new PanelDriverException('برای اکانت نامحدود امکان خرید حجم اضافه وجود ندارد.', 409);
+        }
+
+        $driver->setLimit($parsed[1], $limit + $bytes);
+
+        if (($account['status'] ?? '') === 'limited') {
+            try {
+                $driver->setEnabled($parsed[1], true);
+            } catch (\Throwable $exception) {
+                // The limit has already changed. Even a definite rejection of
+                // the second mutation leaves a partially applied purchase.
+                throw new PanelDriverException(
+                    'حجم افزایش یافت اما فعال‌سازی اکانت تأیید نشد؛ بررسی دستی لازم است. '.$exception->getMessage(),
+                    $exception instanceof PanelDriverException ? $exception->getCode() : 500,
+                    true,
+                );
+            }
+        }
+
+        return ['ok' => true, 'limit_bytes' => $limit + $bytes];
+    }
+
     public function resetTraffic(string $clientId): array
     {
         if (BundleService::bundleIdOf($clientId) !== null) {

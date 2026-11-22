@@ -15,6 +15,7 @@ enum WalletTransactionType: string
     case DoneByAdmin = 'DONE_BY_ADMIN';
     case WelcomeCredit = 'WELCOME_CREDIT';
     case Gateway = 'GATEWAY';
+    case Refund = 'REFUND';
 
     public function label(): string
     {
@@ -24,6 +25,7 @@ enum WalletTransactionType: string
             self::DoneByAdmin => 'توسط ادمین',
             self::WelcomeCredit => 'هدیه خوش‌آمدگویی',
             self::Gateway => 'درگاه آنلاین',
+            self::Refund => 'بازپرداخت',
         };
     }
 }

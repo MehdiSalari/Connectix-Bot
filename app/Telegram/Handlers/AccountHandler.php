@@ -7,6 +7,7 @@ namespace App\Telegram\Handlers;
 use App\Models\Client;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Features\ExtraTrafficService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
@@ -43,6 +44,7 @@ class AccountHandler implements UpdateHandler
         private readonly PlanService $plans,
         private readonly MessageFactory $messages,
         private readonly SubscriptionQrDeliveryService $qrDelivery,
+        private readonly ExtraTrafficService $extraTraffic,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -174,6 +176,10 @@ class AccountHandler implements UpdateHandler
             ...(! empty($data['subscription_link']) ? [[[
                 'text' => '🔳 | نمایش QR کد اتصال',
                 'callback_data' => self::QR_PREFIX.$clientId,
+            ]]] : []),
+            ...($this->extraTraffic->offered($clientId) ? [[[
+                'text' => '📦 | خرید حجم اضافه',
+                'callback_data' => 'xtra_'.$clientId,
             ]]] : []),
             [$action],
             [

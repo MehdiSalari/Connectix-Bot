@@ -61,13 +61,13 @@
 
 - [ ] **P3.1** تمدید خودکار: Legacy `AutoRenewService` وضعیت opt-in، آخرین پلن، زمان‌بندی، lock، برداشت Wallet و تمدید را مدیریت می‌کند؛ Laravel Service/setting/handler/cron متناظر ندارد.
 - [ ] **P3.2** تمدید خودکار هنگام نزدیک‌شدن انقضا یا اتمام حجم؛ عدم تمدید حسابی که چند روز منقضی است و جلوگیری از چرخه برداشت مکرر.
-- [ ] **P3.3** بسته‌های ترافیک اضافه: Legacy `ExtraTrafficService` و `extras/index.php` تنظیم `xtra_on/xtra_packs`، حداکثر ۸ بسته، Wallet debit و ledger را دارد؛ Laravel صفحه/تنظیم/سفارش/handler متناظر ندارد.
-- [ ] **P3.4** پشتیبانی خرید ترافیک اضافه برای سرویس تک‌پنلی و Bundle با محاسبه صحیح سقف/مصرف.
+- [~] **P3.3** تنظیمات `xtra_on/xtra_packs` با حداکثر ۸ بسته، UI ادمین، سفارش مستقل، handler ربات و گزارش سفارش‌ها منتقل شد. Migration: `2026_11_22_000012_create_extra_traffic_orders_table.php`. قیمت فقط از تنظیمات سرور خوانده می‌شود؛ request key از شناسه یکتای update تلگرام ساخته می‌شود؛ debit کیف پول، ledger و سفارش در یک transaction ثبت می‌شوند. scheduler سفارش‌های processing رهاشده را پس از ۱۰ دقیقه به بررسی دستی می‌برد و هرگز mutation را تکرار نمی‌کند.
+- [~] **P3.4** خرید حجم برای `P{panel}_{remote}` و `BN{id}` پیاده شد. پنل تکی فقط finite limit را می‌پذیرد؛ در حالت limited ابتدا سقف افزایش و سپس فعال‌سازی انجام می‌شود. Bundle ابتدا snapshot کامل GET می‌گیرد، سهمیه pool را افزایش می‌دهد و سقف همه اعضا را sync و verify می‌کند. شکست قطعی قبل از mutation بازپرداخت اتمیک/یک‌باره دارد؛ نتیجه مبهم یا partial به `manual_review` می‌رود و نه retry و نه refund خودکار دارد. اپراتور باید remote state را بررسی و سپس applied/refund را ثبت کند.
 - [ ] **P3.5** گیفت‌کارت سرویس: Legacy `GiftService` خرید از Wallet، کد امن، Deep Link، پیام شخصی و انقضا دارد؛ مدل/جدول/Service/route Laravel وجود ندارد. `WelcomeGiftService` فقط اعتبار شروع است و معادل Gift Card نیست.
 - [ ] **P3.6** Redeem هدیه: مصرف یک‌باره اتمیک، کنترل مالکیت/محدودیت، ساخت اکانت، آزادسازی کد در شکست Provision و Rate Limit کد اشتباه؛ کل جریان غایب است.
 - [ ] **P3.7** لغو کد استفاده‌نشده و Refund دقیقاً یک‌بار؛ Legacy منطق cancel/refund دارد، Laravel ندارد.
 - [ ] **P3.8** پنل مدیریت هدایا: صدور رایگان کمپینی، لیست/فیلتر/لغو، متن‌ها، تنظیمات و Permission مستقل؛ UI `gifts/index.php` به Laravel منتقل نشده.
-- [ ] **P3.9** تست‌های هم‌زمانی خرید/مصرف/لغو هدیه، تمدید خودکار، برداشت Wallet و سفارش ترافیک.
+- [~] **P3.9** تست‌های focused خرید حجم، insufficient balance، anti-IDOR، duplicate request، stale-processing recovery، definite failure/refund once، ambiguous no-refund/no-retry، single-panel finite/unlimited و Bundle eligibility اضافه شدند. اثبات هم‌زمانی Wallet/Bundle روی MySQL ایزوله و تطبیق API زنده پنل‌ها باقی است؛ تست SQLite/HTTP fake جایگزین این شواهد نیست.
 
 ## Phase 4 — درگاه‌ها و گزارش مالی
 

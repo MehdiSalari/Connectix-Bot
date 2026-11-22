@@ -13,6 +13,7 @@ use App\Telegram\Handlers\CouponHandler;
 use App\Telegram\Handlers\CryptoHandler;
 use App\Telegram\Handlers\CustomPlanHandler;
 use App\Telegram\Handlers\DownloadHandler;
+use App\Telegram\Handlers\ExtraTrafficHandler;
 use App\Telegram\Handlers\FaqHandler;
 use App\Telegram\Handlers\FreeTestHandler;
 use App\Telegram\Handlers\GatewayHandler;
@@ -52,6 +53,7 @@ class HandlerRegistry
      */
     private const HANDLERS = [
         StartHandler::class,
+        ExtraTrafficHandler::class,
         MainMenuHandler::class,
         AccountHandler::class,
         FreeTestHandler::class,

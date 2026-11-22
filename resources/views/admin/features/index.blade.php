@@ -11,7 +11,7 @@
             </div>
             <div>
                 <h1 class="text-2xl font-black text-gray-800">ویژگیهای ویژه</h1>
-                <p class="text-sm text-gray-500">برند، ایموجی استارت، اعتبار خوشآمدگویی و بکاپ دیتابیس</p>
+                <p class="text-sm text-gray-500">برند، ایموجی استارت، اعتبار خوشآمدگویی، حجم اضافه و بکاپ دیتابیس</p>
             </div>
         </div>
         <a href="{{ route('admin.dashboard') }}" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-5 py-3 rounded-xl font-bold transition flex items-center gap-2">
@@ -96,6 +96,79 @@
         </div>
         <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره اعتبار خوشآمدگویی</button>
     </form>
+
+    <!-- Extra traffic -->
+    <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        @csrf
+        <input type="hidden" name="form" value="extra_traffic">
+        <h2 class="font-black text-lg"><i class="fas fa-database ml-2 text-amber-500"></i> بسته‌های حجم اضافه</h2>
+        <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+            <input type="checkbox" name="xtra_enabled" value="1" {{ $extraTraffic['enabled'] ? 'checked' : '' }} class="w-5 h-5 rounded">
+            فعال بودن خرید حجم اضافه برای اکانت‌های پنل محلی و Bundle
+        </label>
+        <div class="grid md:grid-cols-2 gap-3">
+            @for ($i = 0; $i < 8; $i++)
+                @php($pack = old("xtra_packs.$i", $extraTraffic['packs'][$i] ?? ['gb' => '', 'price' => '']))
+                <div class="grid grid-cols-2 gap-3 rounded-xl border border-gray-200 p-3">
+                    <label class="text-sm font-bold">بسته {{ $i + 1 }} — گیگابایت
+                        <input type="number" step="0.01" min="0" max="10000" name="xtra_packs[{{ $i }}][gb]" value="{{ $pack['gb'] ?? '' }}" class="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm font-mono">
+                    </label>
+                    <label class="text-sm font-bold">قیمت (تومان)
+                        <input type="number" min="0" name="xtra_packs[{{ $i }}][price]" value="{{ $pack['price'] ?? '' }}" class="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm font-mono">
+                    </label>
+                </div>
+            @endfor
+        </div>
+        <p class="text-xs text-gray-500">قیمت فقط از تنظیمات سرور خوانده می‌شود. اکانت نامحدود، اکانت فروشنده Connectix و سرویس‌های در بررسی دستی واجد شرایط نیستند. در صورت نتیجه مبهم پنل، سفارش بدون retry و بازپرداخت خودکار متوقف می‌شود.</p>
+        <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره بسته‌های حجم اضافه</button>
+    </form>
+
+    <section class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="font-black text-lg">سفارش‌های حجم اضافه</h2>
+            <div class="text-sm text-gray-500">موفق: {{ number_format($extraTraffic['count']) }} | درآمد: {{ number_format($extraTraffic['revenue']) }} تومان | بررسی دستی: {{ number_format($extraTraffic['review']) }}</div>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-sm text-right">
+                <thead><tr class="border-b text-gray-500"><th class="p-2">شناسه</th><th class="p-2">کاربر</th><th class="p-2">اکانت</th><th class="p-2">حجم</th><th class="p-2">مبلغ</th><th class="p-2">وضعیت</th><th class="p-2">جزئیات</th></tr></thead>
+                <tbody>
+                @forelse ($extraTraffic['orders'] as $order)
+                    <tr class="border-b border-gray-100">
+                        <td class="p-2 font-mono">#{{ $order->id }}</td>
+                        <td class="p-2 font-mono">{{ $order->chat_id }}</td>
+                        <td class="p-2 font-mono">{{ $order->client_id }}</td>
+                        <td class="p-2">{{ $order->gb }} GB</td>
+                        <td class="p-2">{{ number_format((int) $order->price) }}</td>
+                        <td class="p-2">{{ match ($order->status) { 'applied' => 'موفق', 'refunded' => 'بازپرداخت‌شده', 'manual_review' => 'بررسی دستی', default => 'در حال پردازش' } }}</td>
+                        <td class="p-2 max-w-xs break-words">
+                            {{ $order->review_reason }}
+                            @if ($order->status === 'manual_review')
+                                <div class="mt-2 flex flex-wrap gap-2">
+                                    <form method="POST" onsubmit="return confirm('آیا وضعیت پنل را بررسی کرده‌اید و اعمال حجم را تأیید می‌کنید؟');">
+                                        @csrf
+                                        <input type="hidden" name="form" value="extra_traffic_resolve">
+                                        <input type="hidden" name="order_id" value="{{ $order->id }}">
+                                        <input type="hidden" name="resolution" value="applied">
+                                        <button class="rounded-lg bg-emerald-600 px-2 py-1 text-xs font-bold text-white">تأیید اعمال</button>
+                                    </form>
+                                    <form method="POST" onsubmit="return confirm('فقط پس از اطمینان از عدم اعمال حجم روی پنل، بازپرداخت انجام شود. ادامه می‌دهید؟');">
+                                        @csrf
+                                        <input type="hidden" name="form" value="extra_traffic_resolve">
+                                        <input type="hidden" name="order_id" value="{{ $order->id }}">
+                                        <input type="hidden" name="resolution" value="refund">
+                                        <button class="rounded-lg bg-red-600 px-2 py-1 text-xs font-bold text-white">تأیید عدم اعمال و بازپرداخت</button>
+                                    </form>
+                                </div>
+                            @endif
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="7" class="p-4 text-center text-gray-400">هنوز سفارشی ثبت نشده است.</td></tr>
+                @endforelse
+                </tbody>
+            </table>
+        </div>
+    </section>
 
     <!-- DB backup -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">

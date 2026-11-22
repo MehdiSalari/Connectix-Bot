@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\PanelSetting;
 use App\Services\Features\DbBackupAdminService;
+use App\Services\Features\ExtraTrafficService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
 use Illuminate\Http\Request;
@@ -21,7 +22,7 @@ use Illuminate\View\View;
  */
 class AdminFeaturesController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request, ExtraTrafficService $extraTraffic): View
     {
         $actionMsg = null;
 
@@ -105,6 +106,32 @@ class AdminFeaturesController extends Controller
                     $actionMsg = $result['ok']
                         ? ['type' => 'success', 'text' => 'بکاپ ساخته و ارسال شد.']
                         : ['type' => 'error', 'text' => 'بکاپ ساخته شد؛ '.($result['error'] ?? 'ارسال انجام نشد.')];
+                } elseif ($form === 'extra_traffic') {
+                    $validated = $request->validate([
+                        'xtra_enabled' => ['nullable', 'boolean'],
+                        'xtra_packs' => ['nullable', 'array', 'max:8'],
+                        'xtra_packs.*.gb' => ['nullable', 'numeric', 'min:0', 'max:10000'],
+                        'xtra_packs.*.price' => ['nullable', 'string', 'max:20'],
+                    ]);
+                    $error = $extraTraffic->saveSettings(
+                        ! empty($validated['xtra_enabled']),
+                        $validated['xtra_packs'] ?? [],
+                    );
+                    $actionMsg = $error === null
+                        ? ['type' => 'success', 'text' => 'تنظیمات حجم اضافه ذخیره شد.']
+                        : ['type' => 'error', 'text' => $error];
+                } elseif ($form === 'extra_traffic_resolve') {
+                    $validated = $request->validate([
+                        'order_id' => ['required', 'integer', 'min:1'],
+                        'resolution' => ['required', 'in:applied,refund'],
+                    ]);
+                    $order = $extraTraffic->resolveManualReview((int) $validated['order_id'], $validated['resolution']);
+                    $actionMsg = [
+                        'type' => 'success',
+                        'text' => $order->status === 'applied'
+                            ? 'سفارش پس از تأیید اپراتور موفق ثبت شد.'
+                            : 'سفارش پس از تأیید عدم اعمال روی پنل بازپرداخت شد.',
+                    ];
                 }
             } catch (ValidationException $e) {
                 $actionMsg = ['type' => 'error', 'text' => 'اطلاعات واردشده معتبر نیست.'];
@@ -126,6 +153,11 @@ class AdminFeaturesController extends Controller
             'welcomeCredit' => WelcomeCreditAdminService::get(),
             'welcomeCreditStats' => WelcomeCreditAdminService::stats(),
             'backup' => DbBackupAdminService::get(),
+            'extraTraffic' => [
+                'enabled' => $extraTraffic->enabled(),
+                'packs' => $extraTraffic->packs(),
+                ...$extraTraffic->recent(30),
+            ],
         ]);
     }
 }

@@ -9,6 +9,8 @@
 > وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در آخرین اجرای 2026-11-22 پس از اصلاح seller pinning با `900 passed / 3838 assertions` سبز شد. تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند. جزئیات انتقال Custom Plan v8 در دو سند مرجع مستقل ثبت شده و فعلاً `partial` است: مسیر Connectix پویا/امن پیاده شده، اما driver ساخت اکانت روی پنل‌های محلی هنوز وجود ندارد و آن مسیر به تحویل دستی می‌رود.
 
 > وضعیت P2.3/P2.4 در مرجع v8: mapping چندپنلی با Commit `ef9b757` ثبت شده است. Bundle bot-purchase، عملیات اصلی lifecycle، لینک اشتراک تجمیعی، setter/rotation آدرس، Admin member add/remove و sync دقیقه‌ای + hot-sync حدود ۲۰ثانیه‌ای در Laravel پیاده شده‌اند. Force-remove عمداً ارائه نشده تا اکانت remote مبهم یتیم نشود. اتصال prompt مالک به Bot و MySQL concurrency باقی است. نتیجهٔ تست HTTP fake به معنی تأیید API زنده نیست.
+>
+> وضعیت P3.3/P3.4 در مرجع v8: Extra Traffic برای اکانت‌های محلی `P{panel}_{remote}` و Bundle `BN{id}` پیاده شد؛ تنظیم حداکثر ۸ بسته، قیمت سمت سرور، Bot callback با ownership check و update-ID idempotency، debit/order/ledger اتمیک، افزایش limit پنل و pooled Bundle cap، refund فقط برای شکست قطعی، و `manual_review` بدون retry/refund برای outcome مبهم یا processing رهاشده (با scheduler بازیابی) پیاده شده‌اند. Migration `2026_11_22_000012` است. آزمون‌های SQLite/fake جایگزین MySQL concurrency و API واقعی نیستند.
 
 ---
 
