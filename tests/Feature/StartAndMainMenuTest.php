@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Panel;
 use App\Models\User;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Wallet\WalletService;
@@ -13,6 +14,7 @@ use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -35,6 +37,7 @@ class StartAndMainMenuTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.active' => true,
             'connectix_bot.force_channel_join' => false,
             'connectix_bot.test_enabled' => false,
@@ -42,6 +45,16 @@ class StartAndMainMenuTest extends TestCase
             'connectix_bot.admin_ids' => ['555'],
             'connectix_bot.channel_telegram' => null,
             'connectix_bot.messages' => [],
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();

@@ -9,6 +9,7 @@ use App\Enums\PaymentStatus;
 use App\Enums\WalletOperation;
 use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
+use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\User;
 use App\Models\WalletTransaction;
@@ -21,6 +22,7 @@ use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -47,6 +49,7 @@ class ReceiptPaymentTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.active' => true,
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => ['1'],
@@ -54,6 +57,16 @@ class ReceiptPaymentTest extends TestCase
             'connectix_bot.card.number' => '6037-9999-0000-0000',
             'connectix_bot.card.name' => 'Acme Corp',
             'connectix_bot.bank.name' => null,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();

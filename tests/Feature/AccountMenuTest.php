@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\Client;
+use App\Models\Panel;
 use App\Models\User;
 use App\Telegram\HandlerRegistry;
 use App\Telegram\Handlers\AccountHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -39,6 +41,16 @@ class AccountMenuTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();

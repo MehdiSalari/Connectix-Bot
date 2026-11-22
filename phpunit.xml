@@ -35,6 +35,8 @@
             switches it back on per test to exercise the installer itself.
         -->
         <env name="CONNECTIX_SETUP_ENFORCE" value="false"/>
+        <!-- Never import a developer/production seller credential into the test database. -->
+        <env name="CONNECTIX_PANEL_TOKEN" value="" force="true"/>
         <!-- The installer writes here, never into the project's own files. -->
         <env name="CONNECTIX_SETUP_STATE_FILE" value="storage/framework/testing/connectix-setup.json"/>
         <env name="CONNECTIX_SETUP_ENV_FILE" value="storage/framework/testing/connectix-setup.env"/>

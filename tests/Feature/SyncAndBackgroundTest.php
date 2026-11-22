@@ -6,12 +6,14 @@ namespace Tests\Feature;
 
 use App\Models\Client;
 use App\Models\HandledUpdate;
+use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\SmsPayment;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -37,6 +39,17 @@ class SyncAndBackgroundTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => self::BASE,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => self::BASE,
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
     }
 

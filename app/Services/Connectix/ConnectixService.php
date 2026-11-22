@@ -28,6 +28,26 @@ use Illuminate\Support\Facades\Log;
  */
 class ConnectixService
 {
+    /** Seller account ids that failed during this request; do not keep waiting on them. */
+    private array $downAccounts = [];
+
+    /** @var array<int, array<string, mixed>> Seller plan catalogue memoized per account. */
+    private array $sellerPlansByAccount = [];
+
+    /** @var array<int, resource> Half-open breaker locks held until the request finishes. */
+    private array $probeLocks = [];
+
+    private ?int $lastAccountId = null;
+
+    private readonly ConnectixAccountService $accounts;
+
+    public function __construct(?ConnectixAccountService $accounts = null)
+    {
+        // Keep direct construction used by the standalone plan-title parser
+        // tests/legacy callers while Laravel still injects the service.
+        $this->accounts = $accounts ?? new ConnectixAccountService;
+    }
+
     // -----------------------------------------------------------------
     // Clients
     // -----------------------------------------------------------------
@@ -77,11 +97,17 @@ class ConnectixService
 
         foreach ($rows as $row) {
             if (is_array($row) && strcasecmp((string) ($row['username'] ?? ''), $username) === 0) {
+                $this->rememberClientOwner($row);
+
                 return $this->normalizeClient($row);
             }
         }
 
         $first = $rows[0] ?? null;
+
+        if (is_array($first)) {
+            $this->rememberClientOwner($first);
+        }
 
         return is_array($first) ? $this->normalizeClient($first) : null;
     }
@@ -102,6 +128,8 @@ class ConnectixService
         ?string $telegramUsername,
         string $planId,
         ?string $password = null,
+        ?int $originPanelId = null,
+        ?string $planTitle = null,
     ): array {
         $password ??= $this->generatePassword();
 
@@ -121,7 +149,7 @@ class ConnectixService
             $body['chat_id'] = (string) $chatId;
         }
 
-        return $this->postMultipart('clients/store', $body);
+        return $this->postMultipart('clients/store', $body, $originPanelId, $planTitle);
     }
 
     /**
@@ -133,12 +161,12 @@ class ConnectixService
      *
      * @throws ConnectixApiException
      */
-    public function addPlanToClient(string $clientId, string $planId): array
+    public function addPlanToClient(string $clientId, string $planId, ?int $originPanelId = null, ?string $planTitle = null): array
     {
         return $this->post('clients/add-plan', [
             'id' => $clientId,
             'plan_id' => $planId,
-        ]);
+        ], $originPanelId, $planTitle);
     }
 
     /**
@@ -187,9 +215,14 @@ class ConnectixService
     public function deleteClient(string $clientId): array
     {
         try {
-            return $this->post('clients/delete', ['id' => $clientId]);
+            $result = $this->post('clients/delete', ['id' => $clientId]);
+            $this->forgetClientOwner($clientId);
+
+            return $result;
         } catch (ConnectixApiException $e) {
             if ($e->statusCode() === 404) {
+                $this->forgetClientOwner($clientId);
+
                 return ['ok' => true, 'already_deleted' => true];
             }
 
@@ -208,7 +241,125 @@ class ConnectixService
      */
     public function listClients(int $page = 1): array
     {
-        return $this->get('clients', ['page' => $page]);
+        $poolReadable = false;
+        try {
+            $allAccounts = $this->accounts->all();
+            $poolReadable = true;
+            $accounts = $this->accounts->activeAccounts();
+        } catch (\Throwable) {
+            return $this->get('clients', ['page' => $page]);
+        }
+
+        $expectedActiveAccounts = count(array_filter($allAccounts, static fn (array $account): bool => (bool) ($account['is_active'] ?? false)));
+        if ($expectedActiveAccounts !== count($accounts)) {
+            throw new ConnectixApiException('One or more active Connectix seller tokens cannot be decrypted; client sync is deferred.', 'clients', 503);
+        }
+
+        if ($accounts === []) {
+            throw new ConnectixApiException(
+                $allAccounts !== [] || $poolReadable
+                    ? 'No active Connectix seller account is configured.'
+                    : 'The Connectix seller account pool is unavailable.',
+                'clients',
+            );
+        }
+
+        $usable = $this->usableAccounts($accounts);
+        if ($usable === []) {
+            throw ConnectixApiException::transport('clients', 'All Connectix seller accounts are temporarily unavailable.');
+        }
+        if (count($usable) !== count($accounts)) {
+            throw ConnectixApiException::transport('clients', 'One or more Connectix seller accounts are in circuit-breaker cooldown; complete client sync is deferred.');
+        }
+
+        $rows = [];
+        $owners = [];
+        $seenIds = [];
+        $total = 0;
+        $failed = [];
+        $lastFailure = null;
+        $mergedPayload = null;
+
+        try {
+            foreach ($usable as $account) {
+                try {
+                    $payload = $this->sendWithToken(
+                        'get',
+                        'clients',
+                        ['query' => ['page' => $page]],
+                        (string) $account['token'],
+                        true,
+                        false,
+                    );
+                } catch (ConnectixApiException $exception) {
+                    $lastFailure = $exception;
+                    $this->markAccountFailure($account, $exception->statusCode() ?? 0);
+                    $failed[] = (string) $account['name'];
+
+                    continue;
+                }
+
+                $this->lastAccountId = (int) $account['id'];
+                $this->markAccountRecovered($account);
+                $mergedPayload ??= $payload;
+                $clientEnvelope = is_array($payload['clients'] ?? null) ? $payload['clients'] : [];
+                $accountRows = $clientEnvelope['data'] ?? null;
+                if (! is_array($accountRows)) {
+                    $failed[] = (string) $account['name'];
+                    $lastFailure = new ConnectixApiException('Seller API returned an invalid client list.', 'clients', 502);
+
+                    continue;
+                }
+
+                $total += (int) ($clientEnvelope['total'] ?? $payload['total_clients'] ?? count($accountRows));
+                foreach ($accountRows as $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $id = trim((string) ($row['id'] ?? ''));
+                    if ($id === '' || isset($seenIds[$id])) {
+                        if ($id !== '' && isset($seenIds[$id]) && $owners[$id] !== (int) $account['id']) {
+                            throw new ConnectixApiException(
+                                'Seller API returned the same client id from multiple accounts; ownership is ambiguous and sync is deferred.',
+                                'clients',
+                                409,
+                            );
+                        }
+
+                        continue;
+                    }
+
+                    $seenIds[$id] = true;
+                    $rows[] = $row;
+                    $owners[$id] = (int) $account['id'];
+                }
+            }
+
+            if ($owners !== []) {
+                try {
+                    $this->accounts->rememberOwners($owners);
+                } catch (\Throwable $e) {
+                    throw new ConnectixApiException('Client list was fetched but seller ownership could not be persisted.', 'clients', 500, $e);
+                }
+            }
+        } finally {
+            $this->releaseProbeLocks();
+        }
+
+        if ($failed !== [] && $lastFailure !== null) {
+            throw $lastFailure;
+        }
+
+        $mergedPayload ??= [];
+        $mergedPayload['clients'] = array_merge(
+            is_array($mergedPayload['clients'] ?? null) ? $mergedPayload['clients'] : [],
+            ['data' => $rows, 'total' => $total],
+        );
+        $mergedPayload['total_clients'] = $total;
+        $mergedPayload['_failed_accounts'] = $failed;
+
+        return $mergedPayload;
     }
 
     /** Add days to one client plan; client_plan_id is not the seller plan id. */
@@ -278,16 +429,43 @@ class ConnectixService
         $payload = $this->get('plans', ['is_archived' => 'false']);
         $plans = $payload['plans'] ?? null;
 
-        // Accept the historical shape only for old installations being
-        // upgraded; new Seller External API responses use `plans`.
+        $originPanelId = $this->lastAccountId ?? 0;
+
+        // v8 returns grouped seller plans. Preserve each group while attaching
+        // the source seller id to every plan for later cross-account mapping.
         if (! is_array($plans) && is_array($payload['seller_plan_group'] ?? null)) {
+            foreach ($payload['seller_plan_group'] as $groupIndex => $group) {
+                if (! is_array($group) || ! is_array($group['seller_plans'] ?? null)) {
+                    continue;
+                }
+
+                $payload['seller_plan_group'][$groupIndex]['seller_plans'] = array_map(
+                    function (mixed $plan) use ($originPanelId): array {
+                        $normalizedPlan = $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => $originPanelId];
+                        $id = (string) ($normalizedPlan['id'] ?? '');
+                        if ($id !== '') {
+                            $this->sellerPlansByAccount[$originPanelId][$id] = $normalizedPlan;
+                        }
+
+                        return $normalizedPlan;
+                    },
+                    $group['seller_plans'],
+                );
+            }
+
             return $payload;
         }
         if (! is_array($plans)) {
             throw new ConnectixApiException('The Seller API returned an invalid plan catalogue.', 'plans');
         }
 
-        $normalized = array_map(fn (mixed $plan): array => $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => 0], $plans);
+        $normalized = array_map(fn (mixed $plan): array => $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => $originPanelId], $plans);
+        foreach ($normalized as $plan) {
+            $id = (string) ($plan['id'] ?? '');
+            if ($id !== '') {
+                $this->sellerPlansByAccount[$originPanelId][$id] = $plan;
+            }
+        }
         $groups = [];
         $periods = [];
 
@@ -531,17 +709,17 @@ class ConnectixService
      *
      * @throws ConnectixApiException
      */
-    private function post(string $endpoint, array $body): array
+    private function post(string $endpoint, array $body, ?int $originPanelId = null, ?string $planTitle = null): array
     {
-        return $this->send('post', $endpoint, ['json' => $body]);
+        return $this->send('post', $endpoint, ['json' => $body], null, true, $originPanelId, $planTitle);
     }
 
     /** @param array<string, scalar|null> $body
      * @return array<string, mixed>
      */
-    private function postMultipart(string $endpoint, array $body): array
+    private function postMultipart(string $endpoint, array $body, ?int $originPanelId = null, ?string $planTitle = null): array
     {
-        return $this->send('multipart', $endpoint, ['multipart' => $body]);
+        return $this->send('multipart', $endpoint, ['multipart' => $body], null, true, $originPanelId, $planTitle);
     }
 
     /**
@@ -549,6 +727,8 @@ class ConnectixService
      * @param  string|null  $token  Overrides the configured bearer token.
      * @param  bool  $authenticated  False for the endpoints that are called before
      *                               a token exists, such as the login itself.
+     * @param  int|null  $originPanelId  Seller account that supplied the selected plan id.
+     * @param  string|null  $planTitle  Selected plan title, used when translating ids across sellers.
      * @return array<string, mixed>
      *
      * @throws ConnectixApiException
@@ -559,25 +739,239 @@ class ConnectixService
         array $options,
         ?string $token = null,
         bool $authenticated = true,
+        ?int $originPanelId = null,
+        ?string $planTitle = null,
+    ): array {
+        // Explicit tokens are used by setup/test actions and must never silently
+        // fall through to another seller account.
+        if ($token !== null || ! $authenticated) {
+            return $this->sendWithToken($verb, $endpoint, $options, $token, $authenticated, true);
+        }
+
+        $poolReadable = false;
+        $hasStoredAccounts = false;
+        try {
+            $hasStoredAccounts = $this->accounts->all() !== [];
+            $poolReadable = true;
+            $accounts = $this->accounts->activeAccounts();
+        } catch (\Throwable $e) {
+            Log::warning('Connectix seller account pool is unavailable; falling back to the legacy token.', [
+                'error' => $e->getMessage(),
+            ]);
+            $accounts = [];
+        }
+
+        // Preserve old installations until their seller token is moved into
+        // the account pool. A configured legacy token is a single-account mode.
+        if ($accounts === [] && $poolReadable) {
+            throw new ConnectixApiException(
+                $hasStoredAccounts
+                    ? 'All configured Connectix seller accounts are inactive or unavailable.'
+                    : 'No Connectix seller account is configured.',
+                $endpoint,
+            );
+        }
+
+        if ($accounts === []) {
+            $legacyToken = trim((string) config('connectix_bot.connectix.token', ''));
+            if ($legacyToken === '') {
+                throw new ConnectixApiException('No active Connectix seller account is configured.', $endpoint);
+            }
+
+            $this->lastAccountId = 0;
+
+            return $this->sendWithToken($verb, $endpoint, $options, $legacyToken, true, true);
+        }
+
+        $path = ltrim($endpoint, '/');
+        $query = (array) ($options['query'] ?? []);
+        $body = (array) ($options['json'] ?? $options['multipart'] ?? []);
+        $clientId = trim((string) ($query['id'] ?? $body['id'] ?? ''));
+        $clientScoped = $clientId !== '' || ($path === 'clients' && isset($query['username']));
+        $pinned = in_array($path, ['plans/check-price', 'plans/store', 'plans/delete'], true);
+
+        if ($pinned) {
+            $accounts = [reset($accounts)];
+        } elseif ($clientId !== '') {
+            try {
+                $owner = $this->accounts->ownerMap([$clientId])[$clientId] ?? 0;
+            } catch (\Throwable $e) {
+                throw new ConnectixApiException(
+                    'Unable to resolve the owning Connectix seller account for this client.',
+                    $path,
+                    503,
+                    $e,
+                );
+            }
+            if ($owner > 0) {
+                $ownerAccount = collect($accounts)->first(
+                    static fn (array $account): bool => (int) $account['id'] === (int) $owner,
+                );
+
+                // Client ids may collide between independent seller accounts.
+                // Once ownership is known, never issue that id to another
+                // seller, even when the owner is disabled or in cooldown.
+                if (! is_array($ownerAccount)) {
+                    throw new ConnectixApiException(
+                        'The owning Connectix seller account is inactive or unavailable; client operation is deferred.',
+                        $path,
+                        503,
+                    );
+                }
+
+                $accounts = [$ownerAccount];
+            }
+        }
+
+        $usable = $this->usableAccounts($accounts);
+        if ($usable === []) {
+            throw ConnectixApiException::transport($path, 'All Connectix seller accounts are temporarily unavailable.');
+        }
+
+        // Every POST is a write. Even delete is only idempotent within one
+        // seller account; an ambiguous result must not target a different
+        // seller that may have a colliding client id.
+        $strictWrite = strtoupper($verb) !== 'GET';
+        $isPlanWrite = in_array($path, ['clients/store', 'clients/add-plan'], true) && isset($body['plan_id']);
+        $firstFailure = null;
+        $lastFailure = null;
+
+        try {
+            foreach ($usable as $index => $account) {
+                $more = $index < count($usable) - 1;
+                $accountId = (int) $account['id'];
+                $requestOptions = $options;
+
+                if ($isPlanWrite && count($accounts) > 1) {
+                    $targetPlanId = $this->translatePlanId(
+                        (string) $body['plan_id'],
+                        $originPanelId,
+                        $planTitle,
+                        $account,
+                        $accounts,
+                    );
+
+                    if ($targetPlanId === null) {
+                        Log::notice('Connectix failover skipped a seller account because the selected plan is unavailable there.', [
+                            'panel_id' => $accountId,
+                            'endpoint' => $path,
+                        ]);
+
+                        continue;
+                    }
+
+                    $requestBody = $body;
+                    $requestBody['plan_id'] = $targetPlanId;
+                    $requestOptions = array_key_exists('multipart', $options)
+                        ? ['multipart' => $requestBody]
+                        : ['json' => $requestBody];
+                }
+
+                try {
+                    $payload = $this->sendWithToken(
+                        $verb,
+                        $path,
+                        $requestOptions,
+                        (string) $account['token'],
+                        true,
+                        count($accounts) === 1,
+                    );
+                } catch (ConnectixApiException $exception) {
+                    $lastFailure = $exception;
+                    $status = $exception->statusCode();
+                    $this->markAccountFailure($account, $status ?? 0);
+
+                    if ($firstFailure === null && ($status === null || $status >= 500 || in_array($status, [401, 408, 429], true))) {
+                        $firstFailure = $exception;
+                    }
+
+                    if ($more && $this->shouldFailover($exception, $path, $clientScoped, $strictWrite)) {
+                        Log::notice('Connectix seller account failed; trying the next configured account.', [
+                            'panel_id' => $accountId,
+                            'endpoint' => $path,
+                            'status' => $status,
+                        ]);
+
+                        continue;
+                    }
+
+                    if ($status === 404 && $firstFailure !== null) {
+                        throw $firstFailure;
+                    }
+
+                    throw $exception;
+                }
+
+                $this->lastAccountId = $accountId;
+                $this->markAccountRecovered($account);
+
+                // Username search is account-wide: an empty page is not a
+                // definitive miss until every active seller was checked.
+                if ($path === 'clients' && isset($query['username'])
+                    && empty($payload['clients']['data']) && $more) {
+                    continue;
+                }
+
+                $createdId = trim((string) ($payload['client_id'] ?? ''));
+                if ($path === 'clients/store' && $createdId !== '') {
+                    try {
+                        $this->accounts->rememberOwners([$createdId => $accountId]);
+                    } catch (\Throwable $e) {
+                        Log::critical('Connectix client was created but its seller ownership could not be persisted; manual review is required.', [
+                            'client_id' => $createdId,
+                            'panel_id' => $accountId,
+                            'error' => $e->getMessage(),
+                        ]);
+                        throw new ConnectixApiException('Client was created but its seller ownership could not be persisted; manual review is required.', 'clients/store', 500, $e);
+                    }
+                } elseif ($clientScoped && $clientId !== '') {
+                    try {
+                        $this->accounts->rememberOwners([$clientId => $accountId]);
+                    } catch (\Throwable $e) {
+                        Log::critical('Connectix client operation succeeded but its seller ownership could not be persisted.', [
+                            'client_id' => $clientId,
+                            'panel_id' => $accountId,
+                            'error' => $e->getMessage(),
+                        ]);
+                        throw new ConnectixApiException('Client operation succeeded but its seller ownership could not be persisted.', $path, 500, $e);
+                    }
+                }
+
+                return $payload;
+            }
+        } finally {
+            $this->releaseProbeLocks();
+        }
+
+        if ($lastFailure !== null) {
+            if ($lastFailure->statusCode() === 404 && $firstFailure !== null) {
+                throw $firstFailure;
+            }
+
+            throw $lastFailure;
+        }
+
+        throw new ConnectixApiException('The selected plan is not available on any active Connectix seller account.', $path, 422);
+    }
+
+    /** @param array<string, mixed> $options @return array<string, mixed> */
+    private function sendWithToken(
+        string $verb,
+        string $endpoint,
+        array $options,
+        ?string $token,
+        bool $authenticated,
+        bool $retryGet,
     ): array {
         $bearer = $token ?? config('connectix_bot.connectix.token');
 
         if ($authenticated && blank($bearer)) {
-            throw new ConnectixApiException(
-                'Connectix panel token is not configured.',
-                $endpoint
-            );
+            throw new ConnectixApiException('Connectix panel token is not configured.', $endpoint);
         }
 
-        $request = $authenticated
-            ? $this->client()->withToken($bearer)
-            : $this->client();
+        $request = $authenticated ? $this->client()->withToken((string) $bearer) : $this->client();
 
-        // A GET names an existing record, so a transient transport failure is
-        // worth another attempt before the caller sees an error: a live paid
-        // order was lost to one 10s connect timeout on clients/show. POSTs are
-        // left alone - retrying clients/store would create a second account.
-        if ($verb === 'get') {
+        if ($verb === 'get' && $retryGet) {
             $request = $request->retry(
                 max(1, (int) config('connectix_bot.connectix.get_attempts', 3)),
                 500,
@@ -602,6 +996,270 @@ class ConnectixService
         }
 
         return $this->decode($endpoint, $response);
+    }
+
+    private function shouldFailover(ConnectixApiException $exception, string $path, bool $clientScoped, bool $strictWrite): bool
+    {
+        $status = $exception->statusCode();
+
+        if ($status === null) {
+            return ! $strictWrite || $exception->isProvenNotSent();
+        }
+
+        if ($status === 0 || $status >= 500) {
+            // A proxy 502/503 is still not proof that the upstream did not
+            // commit a write. Only GET/idempotent operations may fail over on
+            // a server-side error; POST writes require proven pre-send failure
+            // or an explicit 4xx rejection handled below.
+            return ! $strictWrite;
+        }
+
+        if ($status === 408) {
+            return ! $strictWrite;
+        }
+
+        if (in_array($status, [401, 429], true)) {
+            return true;
+        }
+
+        if ($status === 404 && $clientScoped) {
+            return true;
+        }
+
+        return in_array($status, [402, 403], true) && $path === 'clients/store';
+    }
+
+    /** @param array<int, array<string, mixed>> $accounts @return array<int, array<string, mixed>> */
+    private function usableAccounts(array $accounts): array
+    {
+        $usable = [];
+        $now = now()->timestamp;
+
+        foreach ($accounts as $account) {
+            $id = (int) ($account['id'] ?? 0);
+            if (isset($this->downAccounts[$id]) || trim((string) ($account['token'] ?? '')) === '') {
+                continue;
+            }
+
+            $extra = (array) ($account['extra'] ?? []);
+            if (! empty($extra['breaker_open'])) {
+                $age = $now - (int) ($extra['last_fail_at'] ?? 0);
+                if ($age < 20 || ! $this->acquireProbe($id)) {
+                    continue;
+                }
+            }
+
+            $usable[] = $account;
+        }
+
+        return $usable;
+    }
+
+    private function acquireProbe(int $accountId): bool
+    {
+        if (isset($this->probeLocks[$accountId])) {
+            return true;
+        }
+
+        $directory = storage_path('framework/cache/connectix-probes');
+        if (! is_dir($directory) && ! @mkdir($directory, 0750, true) && ! is_dir($directory)) {
+            return false;
+        }
+
+        $handle = @fopen($directory.DIRECTORY_SEPARATOR.'seller-'.$accountId.'.lock', 'c');
+        if ($handle === false) {
+            return false;
+        }
+
+        if (! flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+
+            return false;
+        }
+
+        $this->probeLocks[$accountId] = $handle;
+
+        return true;
+    }
+
+    private function releaseProbeLocks(): void
+    {
+        foreach ($this->probeLocks as $handle) {
+            if (is_resource($handle)) {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+            }
+        }
+
+        $this->probeLocks = [];
+    }
+
+    /** @param array<string, mixed> $account */
+    private function markAccountFailure(array $account, int $status): void
+    {
+        $id = (int) ($account['id'] ?? 0);
+        if ($id <= 0 || ! ($status === 0 || $status >= 500 || in_array($status, [401, 408, 429], true))) {
+            return;
+        }
+
+        // Auth failures and throttling must also leave the hot path: otherwise
+        // every new request keeps hitting a seller that has already rejected
+        // its credential or rate-limited this client.
+        $outage = $status === 0 || $status >= 500 || in_array($status, [401, 408, 429], true);
+        if ($outage) {
+            $this->downAccounts[$id] = true;
+        }
+
+        $accountExtra = (array) ($account['extra'] ?? []);
+        $wasOpen = ! empty($accountExtra['breaker_open']);
+        $age = now()->timestamp - (int) ($accountExtra['last_fail_at'] ?? 0);
+        if (($outage && $wasOpen && $age < 3) || (! $outage && $age < 20)) {
+            return;
+        }
+
+        $extra = [
+            'last_fail_at' => now()->timestamp,
+            'last_fail_code' => $status,
+        ];
+        if ($outage) {
+            $extra['breaker_open'] = true;
+        }
+
+        try {
+            $this->accounts->updateExtra($id, $extra);
+        } catch (\Throwable $e) {
+            Log::warning('Connectix circuit-breaker state could not be persisted.', [
+                'panel_id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        if ($outage && ! $wasOpen) {
+            Log::critical('A Connectix seller account is unavailable; its circuit breaker has opened.', [
+                'panel_id' => $id,
+                'http_status' => $status,
+            ]);
+        }
+    }
+
+    /** @param array<string, mixed> $account */
+    private function markAccountRecovered(array $account): void
+    {
+        $id = (int) ($account['id'] ?? 0);
+        $accountExtra = (array) ($account['extra'] ?? []);
+        if ($id <= 0 || empty($accountExtra['breaker_open'])) {
+            return;
+        }
+
+        $extra = [
+            'breaker_open' => false,
+            'recovered_at' => now()->timestamp,
+        ];
+        try {
+            $this->accounts->updateExtra($id, $extra);
+        } catch (\Throwable $e) {
+            Log::warning('Connectix circuit-breaker recovery state could not be persisted.', [
+                'panel_id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+        Log::info('A Connectix seller account recovered; its circuit breaker was closed.', ['panel_id' => $id]);
+    }
+
+    /**
+     * Translate a plan id from the catalogue's seller to the target seller by
+     * exact normalized title. A missing plan skips that target account.
+     *
+     * @param  array<string, mixed>  $target
+     * @param  array<int, array<string, mixed>>  $accounts
+     */
+    private function translatePlanId(
+        string $planId,
+        ?int $originPanelId,
+        ?string $planTitle,
+        array $target,
+        array $accounts,
+    ): ?string {
+        $originPanelId ??= (int) ($accounts[0]['id'] ?? 0);
+        $targetPanelId = (int) ($target['id'] ?? 0);
+        if ($originPanelId <= 0 || $targetPanelId === $originPanelId) {
+            return $planId;
+        }
+
+        $title = trim((string) $planTitle);
+        if ($title === '') {
+            $origin = $this->sellerPlansByAccount[$originPanelId][$planId] ?? null;
+            $title = trim((string) ($origin['title'] ?? $origin['name'] ?? ''));
+        }
+
+        if ($title === '') {
+            $originAccount = collect($accounts)->firstWhere('id', $originPanelId);
+            if (is_array($originAccount)) {
+                $originPlans = $this->plansForAccount($originAccount);
+                $origin = collect($originPlans)->first(fn (array $plan): bool => (string) ($plan['id'] ?? '') === $planId);
+                $title = trim((string) ($origin['title'] ?? $origin['name'] ?? ''));
+            }
+        }
+
+        if ($title === '') {
+            // Never assume numeric/string seller plan ids are portable across
+            // accounts. Without the origin title there is no safe translation.
+            return null;
+        }
+
+        foreach ($this->plansForAccount($target) as $plan) {
+            $candidate = trim((string) ($plan['title'] ?? $plan['name'] ?? ''));
+            if ($candidate !== '' && mb_strtolower($candidate) === mb_strtolower($title)) {
+                return (string) ($plan['id'] ?? '');
+            }
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $account @return array<int, array<string, mixed>> */
+    private function plansForAccount(array $account): array
+    {
+        $id = (int) ($account['id'] ?? 0);
+        if (isset($this->sellerPlansByAccount[$id])) {
+            return $this->sellerPlansByAccount[$id];
+        }
+
+        try {
+            $payload = $this->sendWithToken(
+                'get',
+                'plans',
+                ['query' => ['is_archived' => 'false']],
+                (string) $account['token'],
+                true,
+                false,
+            );
+        } catch (ConnectixApiException $exception) {
+            $this->markAccountFailure($account, $exception->statusCode() ?? 0);
+
+            return $this->sellerPlansByAccount[$id] = [];
+        }
+
+        $this->markAccountRecovered($account);
+        $plans = [];
+        if (is_array($payload['seller_plan_group'] ?? null)) {
+            foreach ($payload['seller_plan_group'] as $group) {
+                foreach ((array) ($group['seller_plans'] ?? []) as $plan) {
+                    if (is_array($plan)) {
+                        $plans[] = $this->normalizePlan($plan) + ['_panel_id' => $id];
+                    }
+                }
+            }
+        } elseif (is_array($payload['plans'] ?? null)) {
+            $plans = array_map(
+                fn (array $plan): array => $this->normalizePlan($plan) + ['_panel_id' => $id],
+                array_values(array_filter($payload['plans'], 'is_array')),
+            );
+        }
+
+        $this->sellerPlansByAccount[$id] = $plans;
+
+        return $plans;
     }
 
     /**
@@ -696,10 +1354,16 @@ class ConnectixService
     private function normalizePlan(array $plan): array
     {
         $group = is_array($plan['group'] ?? null) ? $plan['group'] : [];
-        $groupName = (string) ($group['name'] ?? $plan['group_name'] ?? '');
+        $translations = is_array($plan['group_name_translations'] ?? null)
+            ? $plan['group_name_translations']
+            : [];
+        $groupName = (string) ($group['name'] ?? $plan['group_name'] ?? $translations['en'] ?? '');
         $plan['group_name'] = $groupName;
         $plan['name'] = (string) ($plan['title'] ?? $plan['name'] ?? '');
-        $plan['group_name_translations'] = ['en' => $groupName, 'fa' => (string) ($group['fa_name'] ?? '')];
+        $plan['group_name_translations'] = [
+            'en' => $groupName,
+            'fa' => (string) ($group['fa_name'] ?? $translations['fa'] ?? ''),
+        ];
         $plan['title'] = (string) ($plan['title'] ?? $plan['name'] ?? '');
         $plan['count_of_devices'] = (int) ($plan['count_of_devices'] ?? 0);
         $plan['sell_price'] = (string) ($plan['sell_price'] ?? $plan['price'] ?? '0');
@@ -758,6 +1422,35 @@ class ConnectixService
             return Carbon::parse((string) $value, 'Asia/Tehran')->setTimezone('Asia/Tehran')->format('Y-m-d H:i');
         } catch (\Throwable) {
             return (string) $value;
+        }
+    }
+
+    /** @param array<string, mixed> $client */
+    private function rememberClientOwner(array $client): void
+    {
+        $clientId = trim((string) ($client['id'] ?? $client['client_id'] ?? ''));
+        $panelId = (int) ($this->lastAccountId ?? 0);
+
+        if ($clientId === '' || $panelId <= 0) {
+            return;
+        }
+
+        try {
+            $this->accounts->rememberOwners([$clientId => $panelId]);
+        } catch (\Throwable $e) {
+            throw new ConnectixApiException('Client was found but its seller ownership could not be persisted.', 'clients', 500, $e);
+        }
+    }
+
+    private function forgetClientOwner(string $clientId): void
+    {
+        try {
+            $this->accounts->forgetOwner($clientId);
+        } catch (\Throwable $e) {
+            Log::warning('A deleted Connectix client still has a stale seller ownership mapping.', [
+                'client_id' => $clientId,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 

@@ -8,6 +8,7 @@ use App\Enums\WalletTransactionType;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Models\Client;
 use App\Models\GatewayOrder;
+use App\Models\Panel;
 use App\Models\PaymentGateway;
 use App\Models\User;
 use App\Models\Wallet;
@@ -20,6 +21,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -41,6 +43,16 @@ class GatewayPaymentFlowTest extends TestCase
             'connectix_bot.active' => true,
             'connectix_bot.admin_ids' => ['1'],
             'connectix_bot.messages' => [],
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
         Http::preventStrayRequests();
     }

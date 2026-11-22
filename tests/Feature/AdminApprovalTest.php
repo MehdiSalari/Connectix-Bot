@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Enums\PaymentMethod;
 use App\Enums\PaymentStatus;
 use App\Enums\WalletTransactionStatus;
+use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\User;
 use App\Models\Wallet;
@@ -19,6 +20,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -51,6 +53,16 @@ class AdminApprovalTest extends TestCase
             'connectix_bot.admin_ids' => [(string) self::ADMIN_ID],
             'connectix_bot.bank.name' => null,
             'connectix_bot.wallet.minimum_deposit' => 10000,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();

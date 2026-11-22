@@ -6,6 +6,7 @@ namespace App\Exceptions;
 
 use App\Support\LogRedaction;
 use Exception;
+use Illuminate\Http\Client\ConnectionException;
 use Throwable;
 
 /**
@@ -51,6 +52,27 @@ class ConnectixApiException extends Exception
     public function statusCode(): ?int
     {
         return $this->statusCode;
+    }
+
+    /**
+     * Whether cURL proves the request never reached the remote application.
+     *
+     * This is intentionally conservative: DNS/connect/TLS failures and a
+     * connect timeout are safe to fail over; a generic operation/read timeout
+     * may have happened after the remote write was committed.
+     */
+    public function isProvenNotSent(): bool
+    {
+        $previous = $this->getPrevious();
+
+        if (! $previous instanceof ConnectionException) {
+            return false;
+        }
+
+        $message = $previous->getMessage();
+
+        return preg_match('/cURL error (?:6|7|35|51|58|59|60|77):/i', $message) === 1
+            || preg_match('/cURL error 28: Connection timed out\b/i', $message) === 1;
     }
 
     /**

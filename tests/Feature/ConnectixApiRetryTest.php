@@ -104,6 +104,30 @@ class ConnectixApiRetryTest extends TestCase
         }
     }
 
+    public function test_only_transport_failures_that_prove_the_request_was_not_sent_are_safe_to_fail_over(): void
+    {
+        $connectFailure = ConnectixApiException::transport(
+            'clients/store',
+            'cURL error 7: Failed to connect',
+            new ConnectionException('cURL error 7: Failed to connect'),
+        );
+        $connectTimeout = ConnectixApiException::transport(
+            'clients/store',
+            'cURL error 28: Connection timed out after 10000 milliseconds',
+            new ConnectionException('cURL error 28: Connection timed out after 10000 milliseconds'),
+        );
+        $readTimeout = ConnectixApiException::transport(
+            'clients/store',
+            'cURL error 28: Operation timed out after 30000 milliseconds with 0 bytes received',
+            new ConnectionException('cURL error 28: Operation timed out after 30000 milliseconds with 0 bytes received'),
+        );
+
+        $this->assertTrue($connectFailure->isProvenNotSent());
+        $this->assertTrue($connectTimeout->isProvenNotSent());
+        $this->assertFalse($readTimeout->isProvenNotSent());
+        $this->assertFalse(ConnectixApiException::transport('clients/store', 'unknown')->isProvenNotSent());
+    }
+
     public function test_the_client_listing_hits_the_endpoint_the_panel_serves(): void
     {
         Http::fake([

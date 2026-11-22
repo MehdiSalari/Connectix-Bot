@@ -11,6 +11,7 @@ use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Models\Admin;
 use App\Models\Client;
+use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\SmsPayment;
 use App\Models\User;
@@ -19,6 +20,7 @@ use App\Models\WalletTransaction;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Plan\PlanService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -44,6 +46,16 @@ class AdminPanelTest extends TestCase
             'connectix_bot.connectix.panel_url' => 'https://seller.connectix.vip',
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.broadcast.delay_us' => 0,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();

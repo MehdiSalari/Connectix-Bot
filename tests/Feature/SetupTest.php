@@ -8,6 +8,8 @@ use App\Enums\AdminRole;
 use App\Enums\SetupState;
 use App\Models\Admin;
 use App\Models\Client;
+use App\Models\ConnectixOwner;
+use App\Models\Panel;
 use App\Services\Setup\ApplicationKey;
 use App\Services\Setup\ImportProgress;
 use App\Services\Setup\ImportSpawner;
@@ -16,6 +18,7 @@ use App\Services\Setup\SetupStateStore;
 use App\Support\EnvWriter;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -135,6 +138,17 @@ class SetupTest extends TestCase
 
     protected function tearDown(): void
     {
+        // The account pool migration deliberately refuses to roll back while
+        // administrator-managed seller rows or owner mappings remain. These
+        // rows are test fixtures in this isolated installer database only.
+        if (Schema::hasTable('connectix_owner')) {
+            ConnectixOwner::query()->delete();
+        }
+
+        if (Schema::hasTable('panels')) {
+            Panel::query()->where('type', 'connectix')->delete();
+        }
+
         // The database step points the application at a different database, and
         // the harness is put back before parent::tearDown(): the DatabaseMigrations
         // trait rolls the schema back there, and it must not roll back a database
@@ -1086,7 +1100,20 @@ class SetupTest extends TestCase
             'connectix_bot.telegram.webhook_secret' => str_repeat('c', 64),
             'connectix_bot.telegram.webhook_url' => 'https://example.com/telegram/webhook',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
         ]);
+
+        Panel::query()->firstOrCreate(
+            ['type' => 'connectix'],
+            [
+                'name' => 'Setup test seller',
+                'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+                'secret' => Crypt::encryptString('panel-token'),
+                'extra' => [],
+                'is_active' => true,
+                'priority' => 0,
+            ],
+        );
 
         if ($withoutAdmin) {
             Admin::query()->delete();

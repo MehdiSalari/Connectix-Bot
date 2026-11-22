@@ -9,6 +9,7 @@ use App\Http\Controllers\Admin\AdminBotEmojiController;
 use App\Http\Controllers\Admin\AdminBroadcastController;
 use App\Http\Controllers\Admin\AdminCardController;
 use App\Http\Controllers\Admin\AdminClientController;
+use App\Http\Controllers\Admin\AdminConnectixAccountController;
 use App\Http\Controllers\Admin\AdminCouponController;
 use App\Http\Controllers\Admin\AdminCryptoController;
 use App\Http\Controllers\Admin\AdminCustomPlanController;
@@ -509,6 +510,21 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('panels/plan/delete', [AdminPanelNodeController::class, 'deletePlan'])
             ->middleware('admin.role:admin')
             ->name('panels.plan.delete');
+
+        // Connectix seller accounts are stored in panels with type=connectix;
+        // this dedicated admin-only surface never exposes VPN panel records.
+        Route::get('connectix-accounts', [AdminConnectixAccountController::class, 'index'])
+            ->middleware('admin.role:admin')
+            ->name('connectix-accounts.index');
+        Route::post('connectix-accounts/save', [AdminConnectixAccountController::class, 'save'])
+            ->middleware('admin.role:admin')
+            ->name('connectix-accounts.save');
+        Route::post('connectix-accounts/delete', [AdminConnectixAccountController::class, 'destroy'])
+            ->middleware('admin.role:admin')
+            ->name('connectix-accounts.delete');
+        Route::post('connectix-accounts/test', [AdminConnectixAccountController::class, 'test'])
+            ->middleware('admin.role:admin')
+            ->name('connectix-accounts.test');
 
         /*
          * کاربران و سرویس‌ها (مستقل از Connectix): hand-made users keyed by

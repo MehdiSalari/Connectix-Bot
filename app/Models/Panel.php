@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * One configured VPN panel the bot provisions accounts on.
+ * One configured remote panel or Connectix Seller API account.
  *
  * Feature-fork table: `panels` (PanelService) — multi-panel support for
  * Connectix, Marzban, 3x-ui, Remnawave and Hiddify. `secret` is encrypted
@@ -31,6 +31,7 @@ class Panel extends Model
     {
         return [
             'is_active' => 'boolean',
+            'priority' => 'integer',
             'created_at' => 'datetime',
             'extra' => 'array',
         ];
@@ -39,5 +40,10 @@ class Panel extends Model
     public function plans(): HasMany
     {
         return $this->hasMany(LocalPlan::class, 'panel_id');
+    }
+
+    public function connectixOwners(): HasMany
+    {
+        return $this->hasMany(ConnectixOwner::class, 'panel_id');
     }
 }

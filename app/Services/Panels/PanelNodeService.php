@@ -50,6 +50,7 @@ class PanelNodeService
     public function listPanels(): array
     {
         return Panel::query()
+            ->whereIn('type', array_keys(self::TYPES))
             ->orderBy('id')
             ->get()
             ->map(fn (Panel $panel): array => $this->present($panel))
@@ -63,7 +64,7 @@ class PanelNodeService
      */
     public function getPanel(int $id): ?array
     {
-        $panel = Panel::query()->find($id);
+        $panel = Panel::query()->whereIn('type', array_keys(self::TYPES))->find($id);
 
         return $panel !== null ? $this->present($panel) : null;
     }
@@ -76,7 +77,7 @@ class PanelNodeService
      */
     public function getPanelWithSecret(int $id): ?array
     {
-        $panel = Panel::query()->find($id);
+        $panel = Panel::query()->whereIn('type', array_keys(self::TYPES))->find($id);
 
         if ($panel === null) {
             return null;
@@ -149,7 +150,7 @@ class PanelNodeService
         }
 
         if ($id !== null) {
-            $panel = Panel::query()->find($id);
+            $panel = Panel::query()->whereIn('type', array_keys(self::TYPES))->find($id);
 
             if ($panel === null) {
                 return 'پنل پیدا نشد.';
@@ -195,7 +196,7 @@ class PanelNodeService
      */
     public function deletePanel(int $id): array
     {
-        $panel = Panel::query()->find($id);
+        $panel = Panel::query()->whereIn('type', array_keys(self::TYPES))->find($id);
 
         if ($panel === null) {
             return ['ok' => false, 'msg' => 'پنل پیدا نشد.'];
@@ -262,6 +263,7 @@ class PanelNodeService
     {
         $query = LocalPlan::query()
             ->leftJoin('panels', 'panels.id', '=', 'local_plans.panel_id')
+            ->whereIn('panels.type', array_keys(self::TYPES))
             ->select('local_plans.*', 'panels.name as panel_name', 'panels.type as panel_type', 'panels.is_active as panel_active')
             ->orderBy('local_plans.sort_order')
             ->orderBy('local_plans.id');
@@ -334,7 +336,7 @@ class PanelNodeService
             return 'نام پلن حداکثر ۶۰ کاراکتر باشد.';
         }
 
-        if (Panel::query()->where('id', $panelId)->doesntExist()) {
+        if (Panel::query()->whereIn('type', array_keys(self::TYPES))->where('id', $panelId)->doesntExist()) {
             return 'پنل انتخاب‌شده وجود ندارد.';
         }
 
@@ -352,7 +354,10 @@ class PanelNodeService
         ];
 
         if ($id !== null) {
-            $plan = LocalPlan::query()->find($id);
+            $plan = LocalPlan::query()
+                ->where('id', $id)
+                ->whereIn('panel_id', Panel::query()->select('id')->whereIn('type', array_keys(self::TYPES)))
+                ->first();
 
             if ($plan === null) {
                 return 'پلن پیدا نشد.';
@@ -374,7 +379,10 @@ class PanelNodeService
      */
     public function deletePlan(int $id): void
     {
-        LocalPlan::query()->where('id', $id)->delete();
+        LocalPlan::query()
+            ->where('id', $id)
+            ->whereIn('panel_id', Panel::query()->select('id')->whereIn('type', array_keys(self::TYPES)))
+            ->delete();
     }
 
     /**
@@ -384,7 +392,10 @@ class PanelNodeService
      */
     public function getPlan(int $id): ?array
     {
-        $plan = LocalPlan::query()->find($id);
+        $plan = LocalPlan::query()
+            ->where('id', $id)
+            ->whereIn('panel_id', Panel::query()->select('id')->whereIn('type', array_keys(self::TYPES)))
+            ->first();
 
         if ($plan === null) {
             return null;

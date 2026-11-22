@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Enums\PaymentStatus;
 use App\Enums\SmsPaymentType;
 use App\Enums\WalletTransactionStatus;
+use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\SmsPayment;
 use App\Models\User;
@@ -19,6 +20,7 @@ use App\Telegram\Handlers\PurchaseHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -45,6 +47,7 @@ class BankSmsTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.active' => true,
             'connectix_bot.app_name' => 'Acme VPN',
             'connectix_bot.admin_ids' => ['1'],
@@ -53,6 +56,16 @@ class BankSmsTest extends TestCase
             'connectix_bot.bank.bot_notice' => true,
             'connectix_bot.bank.secret' => 'test-bank-sms-secret',
             'connectix_bot.wallet.minimum_deposit' => 10000,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         $this->withHeader('X-Bank-Sms-Secret', 'test-bank-sms-secret');

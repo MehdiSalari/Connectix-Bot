@@ -5,6 +5,8 @@
 قاعده: هر آیتم فقط بعد از **سبز شدن تست‌های خودش** تیک می‌خورد؛ هیچ آیتمی بدون تست قبول نیست.
 
 > ممیزی و انتقال قابلیت‌های بسته `admins-clean-v8-final (1).zip` در چک‌لیست مستقل [`admins-clean-v8-port-checklist.md`](admins-clean-v8-port-checklist.md) و ماتریس [`admins-clean-v8-feature-matrix.md`](admins-clean-v8-feature-matrix.md) پیگیری می‌شود؛ این چک‌لیست تاریخی Airoxnet برای آن بسته مرجع کامل محسوب نمی‌شود.
+>
+> وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در 2026-11-22 با `893 passed / 3795 assertions` سبز است؛ تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند.
 
 ---
 

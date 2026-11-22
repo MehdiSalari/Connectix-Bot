@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\Client;
+use App\Models\Panel;
 use App\Models\User;
 use App\Telegram\Handlers\FreeTestHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -37,6 +39,7 @@ class FreeTestFlowTest extends TestCase
         config([
             'connectix_bot.telegram.token' => 'test-token',
             'connectix_bot.connectix.token' => 'panel-token',
+            'connectix_bot.connectix.base_url' => 'https://seller-api.connectix.vip/externel/v1',
             'connectix_bot.active' => true,
             'connectix_bot.test_enabled' => true,
             'connectix_bot.app_name' => 'Acme VPN',
@@ -44,6 +47,16 @@ class FreeTestFlowTest extends TestCase
             'connectix_bot.messages' => ['free_test_account_created' => 'اکانت تست شما با موفقیت ایجاد شد.'],
             'connectix_bot.bank.name' => null,
             'connectix_bot.wallet.minimum_deposit' => 10000,
+        ]);
+
+        Panel::query()->create([
+            'name' => 'Test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.vip/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'extra' => [],
+            'is_active' => true,
+            'priority' => 0,
         ]);
 
         Http::preventStrayRequests();
@@ -87,7 +100,7 @@ class FreeTestFlowTest extends TestCase
                                 'id' => 21,
                                 'type' => 'Free',
                                 'is_displayed_in_robot' => true,
-                                'group_name_translations' => ['en' => 'default'],
+                                'group_name_translations' => ['en' => 'default', 'fa' => 'ویژه'],
                                 'title' => '(1x) 1G Unlimited-1M',
                                 'count_of_devices' => 1,
                             ],
@@ -100,7 +113,7 @@ class FreeTestFlowTest extends TestCase
                                 'id' => 22,
                                 'type' => 'Free',
                                 'is_displayed_in_robot' => true,
-                                'group_name_translations' => ['en' => 'Economic'],
+                                'group_name_translations' => ['en' => 'Economic', 'fa' => 'اقتصادی'],
                                 'title' => '(1x) + Economic-1M',
                                 'count_of_devices' => 1,
                             ],

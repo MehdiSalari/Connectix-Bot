@@ -130,6 +130,8 @@ class ClientProvisioner
                         chatId: $user->chat_id,
                         telegramUsername: $user->telegram_id,
                         planId: (string) $plan['id'],
+                        originPanelId: isset($plan['_panel_id']) ? (int) $plan['_panel_id'] : null,
+                        planTitle: (string) ($plan['title'] ?? ''),
                     );
                 } catch (\Throwable $e) {
                     return $this->handleWriteFailure($payment, $e);
@@ -149,7 +151,12 @@ class ClientProvisioner
                 $stage = Payment::PROVISIONING_STAGE_CLIENT_CREATED;
             } elseif ($stage === Payment::PROVISIONING_STAGE_ADDING_PLAN) {
                 try {
-                    $this->connectix->addPlanToClient((string) $payment->client_id, (string) $plan['id']);
+                    $this->connectix->addPlanToClient(
+                        (string) $payment->client_id,
+                        (string) $plan['id'],
+                        isset($plan['_panel_id']) ? (int) $plan['_panel_id'] : null,
+                        (string) ($plan['title'] ?? ''),
+                    );
                 } catch (\Throwable $e) {
                     return $this->handleWriteFailure($payment, $e);
                 }
@@ -295,7 +302,7 @@ class ClientProvisioner
         // retain their ConnectionException as the previous exception and are
         // deliberately treated as ambiguous.
         if ($status === null) {
-            return $exception->getPrevious() === null;
+            return $exception->isProvenNotSent() || $exception->getPrevious() === null;
         }
 
         return $status !== null
