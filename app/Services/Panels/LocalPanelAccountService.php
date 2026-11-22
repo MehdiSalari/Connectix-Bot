@@ -1,0 +1,226 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Panels;
+
+use App\Models\Client;
+use App\Models\LocalPlan;
+use App\Models\Panel;
+use App\Services\Panels\Drivers\PanelDriverException;
+use Carbon\Carbon;
+
+/** Connectix-shaped account adapter for single-panel local plans and clients. */
+class LocalPanelAccountService
+{
+    public function __construct(private readonly PanelNodeService $panels) {}
+
+    /** @return array<int, array<string, mixed>> */
+    public function sellablePlans(): array
+    {
+        $plans = [];
+
+        foreach ($this->panels->listPlans() as $plan) {
+            if (! $plan['is_active'] || ! $plan['panel_active']) {
+                continue;
+            }
+
+            $title = $this->panels->planTitle($plan);
+            $plans[] = [
+                'id' => 'L'.(int) $plan['id'],
+                'title' => $title,
+                'name' => $title,
+                'type' => $plan['is_free'] ? 'Free' : 'Premium',
+                'is_displayed_in_robot' => true,
+                'sell_price' => (int) $plan['price'],
+                'count_of_devices' => (int) $plan['devices'],
+                'group_name' => (string) $plan['group_name'],
+                'group_name_translations' => ['en' => (string) $plan['group_name']],
+                'gift_days' => 0,
+                'is_local' => true,
+                'panel_id' => (int) $plan['panel_id'],
+                '_local_plan_id' => (int) $plan['id'],
+            ];
+        }
+
+        return $plans;
+    }
+
+    /** @return array{client_id: string} */
+    public function create(string $planId): array
+    {
+        $plan = $this->resolvePlan($planId);
+
+        if ($plan === null || ! $plan->is_active) {
+            throw new PanelDriverException('پلن محلی پیدا نشد یا غیرفعال است.', 404);
+        }
+
+        $panel = Panel::query()->find((int) $plan->panel_id);
+        if ($panel === null || ! $panel->is_active) {
+            throw new PanelDriverException('پنل محلی این پلن غیرفعال یا حذف شده است.', 409);
+        }
+
+        $username = $this->newUsername();
+        $driver = $this->panels->accountDriver((int) $panel->id);
+        try {
+            $remote = $driver->create(
+                $username,
+                (int) $plan->days,
+                (float) $plan->traffic_gb,
+                (int) $plan->devices,
+                $this->panels->planTitle($plan),
+            );
+        } catch (PanelDriverException $exception) {
+            if ($exception->ambiguous) {
+                throw new PanelDriverException(
+                    $exception->getMessage().' نام کاربری رزروشده برای بررسی: '.$username,
+                    $exception->getCode(),
+                    true,
+                    $exception->responseBody,
+                );
+            }
+
+            throw $exception;
+        }
+
+        if (! preg_match('/^[A-Za-z0-9_-]{1,80}$/', $remote)) {
+            throw new PanelDriverException('پنل شناسهٔ اکانت ایجادشده را با قالب قابل ذخیره برنگرداند؛ بررسی دستی لازم است.', 502, true);
+        }
+
+        return ['client_id' => 'P'.$panel->id.'_'.$remote];
+    }
+
+    public function renew(string $clientId, string $planId): array
+    {
+        $parsed = $this->parseClientId($clientId);
+        $plan = $this->resolvePlan($planId);
+
+        if ($parsed === null || $plan === null || ! $plan->is_active) {
+            throw new PanelDriverException('شناسهٔ اکانت یا پلن محلی معتبر نیست.', 404);
+        }
+        if ((int) $plan->panel_id !== $parsed[0]) {
+            throw new PanelDriverException('این پلن متعلق به پنل اکانت نیست؛ تمدید بین دو پنل مجاز نیست.', 409);
+        }
+        $panel = Panel::query()->find($parsed[0]);
+        if ($panel === null || ! $panel->is_active) {
+            throw new PanelDriverException('پنل محلی اکانت در دسترس نیست.', 409);
+        }
+
+        $this->panels->accountDriver($parsed[0])->renew(
+            $parsed[1],
+            (int) $plan->days,
+            (float) $plan->traffic_gb,
+            (int) $plan->devices,
+            $this->panels->planTitle($plan),
+        );
+
+        return ['ok' => true];
+    }
+
+    /** @return array<string, mixed>|null */
+    public function get(string $clientId): ?array
+    {
+        $parsed = $this->parseClientId($clientId);
+        if ($parsed === null) {
+            return null;
+        }
+
+        $panel = Panel::query()->find($parsed[0]);
+        if ($panel === null) {
+            return null;
+        }
+
+        $account = $this->panels->accountDriver($parsed[0])->get($parsed[1]);
+        if ($account === null) {
+            return null;
+        }
+
+        $now = time();
+        $created = max(0, (int) ($account['created'] ?? 0));
+        $expire = max(0, (int) ($account['expire'] ?? 0));
+        $limit = max(0, (int) ($account['limit'] ?? 0));
+        $used = max(0, (int) ($account['used'] ?? 0));
+        $title = trim((string) ($account['note'] ?? ''));
+        if (! preg_match('/^\(\d+x\)\s*(?:Free-)?(?:[\d.]+GB-|Unlimited-)\d+[DWMY]/', $title)) {
+            $traffic = $limit > 0 ? rtrim(rtrim(number_format($limit / 1073741824, 2, '.', ''), '0'), '.').'GB-' : 'Unlimited-';
+            $days = max(1, (int) ceil(max(0, $expire - ($created ?: $now)) / 86400));
+            $title = '(1x) '.$traffic.$days.'D';
+        }
+
+        preg_match('/^\((\d+)x\)/', $title, $matches);
+        $fmt = static fn (int $timestamp): string => $timestamp > 0
+            ? Carbon::createFromTimestamp($timestamp, 'Asia/Tehran')->format('Y-m-d H:i:s')
+            : '';
+
+        return [
+            'id' => $clientId,
+            'username' => (string) ($account['username'] ?? $parsed[1]),
+            'password' => '',
+            'count_of_devices' => (int) ($matches[1] ?? 1),
+            'subscription_link' => ($account['sub'] ?? '') !== '' ? $account['sub'] : null,
+            'plans' => [[
+                'name' => $title,
+                'is_active' => ($account['status'] ?? '') === 'active' ? 1 : 0,
+                'is_in_queue' => 0,
+                'expire_date' => $expire > 0 ? $fmt($expire) : 'نامحدود',
+                'total_used_traffic' => sprintf('%.2f GB', $used / 1073741824),
+                'activated_at' => $fmt($created),
+                'created_at' => $fmt($created),
+                'gift_days' => 0,
+                'panel_status' => (string) ($account['status'] ?? 'unknown'),
+            ]],
+        ];
+    }
+
+    public function delete(string $clientId): array
+    {
+        $parsed = $this->parseClientId($clientId);
+        if ($parsed === null) {
+            throw new PanelDriverException('شناسهٔ اکانت محلی معتبر نیست.', 404);
+        }
+
+        $this->panels->accountDriver($parsed[0])->delete($parsed[1]);
+
+        return ['ok' => true];
+    }
+
+    public function setEnabled(string $clientId, bool $enabled): array
+    {
+        $parsed = $this->parseClientId($clientId);
+        if ($parsed === null) {
+            throw new PanelDriverException('شناسهٔ اکانت محلی معتبر نیست.', 404);
+        }
+        $this->panels->accountDriver($parsed[0])->setEnabled($parsed[1], $enabled);
+
+        return ['ok' => true];
+    }
+
+    /** @return array{0: int, 1: string}|null */
+    public function parseClientId(string $clientId): ?array
+    {
+        return preg_match('/^P(\d+)_([A-Za-z0-9_-]{1,80})$/', $clientId, $matches) === 1
+            ? [(int) $matches[1], $matches[2]]
+            : null;
+    }
+
+    private function resolvePlan(string $planId): ?LocalPlan
+    {
+        if (preg_match('/^L(\d+)$/', $planId, $matches) !== 1) {
+            return null;
+        }
+
+        return LocalPlan::query()->find((int) $matches[1]);
+    }
+
+    private function newUsername(): string
+    {
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $username = 'u'.bin2hex(random_bytes(4));
+            if (! Client::query()->where('username', $username)->exists()) {
+                return $username;
+            }
+        }
+
+        throw new PanelDriverException('تولید نام کاربری یکتا برای پنل محلی ممکن نشد.', 409);
+    }
+}

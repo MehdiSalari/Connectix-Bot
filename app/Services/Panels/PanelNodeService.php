@@ -21,9 +21,9 @@ use Illuminate\Support\Facades\Crypt;
  * Connectix.
  *
  * Port of the admin half of the feature fork's `services/PanelService.php`
- * (panels/index.php). The provisioning half (creating accounts on these
- * panels) comes with wave 4; everything here is configuration and local
- * plan bookkeeping.
+ * (panels/index.php). Remote account operations are exposed only by drivers
+ * implementing PanelLifecycleDriverInterface; LocalPanelAccountService uses
+ * that contract for bot purchase/renewal while unsupported types fail closed.
  *
  * The `secret` column is encrypted at the application layer with Laravel's
  * crypter (the fork used its own openssl envelope) and is never handed to a

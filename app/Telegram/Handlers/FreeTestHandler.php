@@ -8,6 +8,7 @@ use App\Exceptions\ConnectixApiException;
 use App\Models\Client;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Plan\PlanService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\SubscriptionQrDeliveryService;
@@ -234,7 +235,7 @@ class FreeTestHandler implements UpdateHandler
                 $user->telegram_id,
                 (string) ($plan['id'] ?? ''),
             );
-        } catch (ConnectixApiException $e) {
+        } catch (ConnectixApiException|PanelDriverException $e) {
             Log::error('Free test client could not be created on the panel.', [
                 'chat_id' => $user->chat_id,
                 'error' => $e->getMessage(),
@@ -263,7 +264,7 @@ class FreeTestHandler implements UpdateHandler
     {
         try {
             $client = $this->connectix->getClientData($clientId);
-        } catch (ConnectixApiException $e) {
+        } catch (ConnectixApiException|PanelDriverException $e) {
             Log::error('Free test client could not be read from the panel.', [
                 'client_id' => $clientId,
                 'error' => $e->getMessage(),

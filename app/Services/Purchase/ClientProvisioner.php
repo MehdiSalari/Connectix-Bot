@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Panel\PanelSettingsService;
+use App\Services\Panels\Drivers\PanelDriverException;
 use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
 use App\Services\Telegram\SubscriptionQrDeliveryService;
@@ -303,11 +304,13 @@ class ClientProvisioner
         }
 
         Log::error($ambiguous
-            ? 'Connectix write outcome is ambiguous; automatic retry has been disabled.'
-            : 'Connectix rejected a provisioning write; a safe retry remains possible.', [
+            ? 'External panel write outcome is ambiguous; automatic retry has been disabled.'
+            : 'External panel rejected a provisioning write; a safe retry remains possible.', [
                 'payment_id' => $payment->id,
                 'stage' => $payment->provisioning_stage,
-                'http_status' => $exception instanceof ConnectixApiException ? $exception->statusCode() : null,
+                'http_status' => $exception instanceof ConnectixApiException
+                    ? $exception->statusCode()
+                    : ($exception instanceof PanelDriverException ? $exception->getCode() : null),
                 'error' => $reason,
             ]);
 
@@ -356,6 +359,10 @@ class ClientProvisioner
 
     private function isDefiniteRejection(\Throwable $exception): bool
     {
+        if ($exception instanceof PanelDriverException) {
+            return ! $exception->ambiguous;
+        }
+
         if (! $exception instanceof ConnectixApiException) {
             return false;
         }
@@ -460,7 +467,7 @@ class ClientProvisioner
     {
         $text = "⚠️ وضعیت سفارش شما نیازمند بررسی است.\n"
             ."شماره سفارش: <code>{$payment->order_number}</code>\n\n"
-            .'پاسخ پنل فروشنده پس از ارسال درخواست قطعی نبود؛ برای جلوگیری از ایجاد اکانت یا تمدید تکراری، تلاش خودکار متوقف شده است. '
+            .'پاسخ پنل مقصد پس از ارسال درخواست قطعی نبود؛ برای جلوگیری از ایجاد اکانت یا تمدید تکراری، تلاش خودکار متوقف شده است. '
             .'پشتیبانی وضعیت را بررسی می‌کند. لطفاً سفارش یا پرداخت را مجدداً ثبت نکنید.';
 
         $this->send((string) $payment->chat_id, $text);
@@ -469,6 +476,7 @@ class ClientProvisioner
             .'شناسه پرداخت: <code>'.(int) $payment->id."</code>\n"
             .'شناسه مشتری: <code>'.htmlspecialchars((string) $payment->client_id, ENT_QUOTES, 'UTF-8')."</code>\n"
             .'مرحله: <code>'.htmlspecialchars((string) $payment->provisioning_stage, ENT_QUOTES, 'UTF-8')."</code>\n"
+            .'جزئیات: '.htmlspecialchars((string) $payment->provisioning_error, ENT_QUOTES, 'UTF-8')."\n"
             .'برای جلوگیری از ایجاد/تمدید تکراری، درخواست خارجی را دوباره ارسال نکنید.';
 
         foreach ($this->settings->adminIds() as $adminId) {

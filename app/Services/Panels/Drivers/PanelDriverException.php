@@ -9,9 +9,9 @@ use RuntimeException;
 /**
  * A panel API failure with enough transport context for safe recovery.
  *
- * A 4xx response is a definite rejection. A connection failure or 5xx from a
- * mutating request is ambiguous: the panel may have committed the operation
- * before the response was lost.
+ * Ordinary 4xx responses are definite rejections. A connection failure,
+ * HTTP 408 or 5xx from a mutating request is ambiguous: the panel may have
+ * committed the operation before the response was lost.
  */
 class PanelDriverException extends RuntimeException
 {
@@ -27,7 +27,7 @@ class PanelDriverException extends RuntimeException
     public static function fromResponse(string $panel, string $method, int $status, string $body): self
     {
         $mutating = in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $ambiguous = $mutating && ($status === 0 || $status >= 500);
+        $ambiguous = $mutating && ($status === 0 || $status === 408 || $status >= 500);
         $detail = trim(strip_tags($body));
         $detail = $detail === '' ? 'بدون جزئیات' : mb_substr($detail, 0, 240);
 

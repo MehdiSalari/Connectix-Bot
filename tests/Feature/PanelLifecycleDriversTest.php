@@ -201,10 +201,14 @@ class PanelLifecycleDriversTest extends TestCase
     public function test_panel_mutation_transport_errors_are_marked_ambiguous_but_4xx_are_definite(): void
     {
         $ambiguous = PanelDriverException::fromResponse('panel', 'POST', 500, 'server error');
+        $timeout = PanelDriverException::fromResponse('panel', 'POST', 408, 'request timeout');
         $definite = PanelDriverException::fromResponse('panel', 'POST', 422, 'invalid data');
+        $readOnly = PanelDriverException::fromResponse('panel', 'GET', 500, 'server error');
 
         $this->assertTrue($ambiguous->ambiguous);
+        $this->assertTrue($timeout->ambiguous);
         $this->assertFalse($definite->ambiguous);
+        $this->assertFalse($readOnly->ambiguous);
     }
 
     public function test_panel_node_service_only_exposes_account_drivers_that_implement_lifecycle(): void

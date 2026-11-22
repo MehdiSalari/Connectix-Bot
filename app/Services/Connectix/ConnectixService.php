@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Connectix;
 
 use App\Exceptions\ConnectixApiException;
+use App\Models\Client;
+use App\Services\Panels\LocalPanelAccountService;
+use App\Services\Panels\PanelNodeService;
 use Carbon\Carbon;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -41,11 +44,14 @@ class ConnectixService
 
     private readonly ConnectixAccountService $accounts;
 
-    public function __construct(?ConnectixAccountService $accounts = null)
+    private readonly LocalPanelAccountService $localPanels;
+
+    public function __construct(?ConnectixAccountService $accounts = null, ?LocalPanelAccountService $localPanels = null)
     {
         // Keep direct construction used by the standalone plan-title parser
         // tests/legacy callers while Laravel still injects the service.
         $this->accounts = $accounts ?? new ConnectixAccountService;
+        $this->localPanels = $localPanels ?? new LocalPanelAccountService(new PanelNodeService);
     }
 
     // -----------------------------------------------------------------
@@ -64,6 +70,10 @@ class ConnectixService
      */
     public function getClientData(string $clientId): ?array
     {
+        if ($this->localPanels->parseClientId($clientId) !== null) {
+            return $this->localPanels->get($clientId);
+        }
+
         $payload = $this->get('clients/show', ['id' => $clientId]);
 
         $client = $payload['client'] ?? null;
@@ -88,6 +98,11 @@ class ConnectixService
      */
     public function getClientByUsername(string $username): ?array
     {
+        $local = Client::query()->where('username', $username)->first();
+        if ($local !== null && $this->localPanels->parseClientId((string) $local->id) !== null) {
+            return $this->getClientData((string) $local->id);
+        }
+
         $payload = $this->get('clients', ['username' => $username]);
         $rows = $payload['clients']['data'] ?? [];
 
@@ -132,6 +147,10 @@ class ConnectixService
         ?string $planTitle = null,
         bool $pinOriginSeller = false,
     ): array {
+        if (preg_match('/^L\d+$/', $planId) === 1) {
+            return $this->localPanels->create($planId);
+        }
+
         $password ??= $this->generatePassword();
 
         $body = [
@@ -164,6 +183,10 @@ class ConnectixService
      */
     public function addPlanToClient(string $clientId, string $planId, ?int $originPanelId = null, ?string $planTitle = null): array
     {
+        if ($this->localPanels->parseClientId($clientId) !== null) {
+            return $this->localPanels->renew($clientId, $planId);
+        }
+
         return $this->post('clients/add-plan', [
             'id' => $clientId,
             'plan_id' => $planId,
@@ -215,6 +238,10 @@ class ConnectixService
      */
     public function deleteClient(string $clientId): array
     {
+        if ($this->localPanels->parseClientId($clientId) !== null) {
+            return $this->localPanels->delete($clientId);
+        }
+
         try {
             $result = $this->post('clients/delete', ['id' => $clientId]);
             $this->forgetClientOwner($clientId);
@@ -375,6 +402,10 @@ class ConnectixService
 
     public function setClientActive(string $clientId, bool $active): array
     {
+        if ($this->localPanels->parseClientId($clientId) !== null) {
+            return $this->localPanels->setEnabled($clientId, $active);
+        }
+
         return $this->post('clients/update-is-active', ['id' => $clientId, 'is_active' => $active]);
     }
 

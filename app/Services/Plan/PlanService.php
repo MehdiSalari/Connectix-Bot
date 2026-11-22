@@ -8,6 +8,8 @@ use App\Exceptions\ConnectixApiException;
 use App\Models\CustomPlanPlan;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Panel\PanelSettingsService;
+use App\Services\Panels\LocalPanelAccountService;
+use App\Services\Panels\PanelNodeService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -60,6 +62,7 @@ class PlanService
     public function __construct(
         private readonly ConnectixService $connectix,
         private readonly PanelSettingsService $settings,
+        private readonly ?LocalPanelAccountService $localPanels = null,
     ) {}
 
     // -----------------------------------------------------------------
@@ -101,17 +104,18 @@ class PlanService
     {
         $payload = $this->payload();
 
-        if ($payload === null || ! isset($payload['seller_plan_group'])) {
-            return [];
-        }
-
         $plans = [];
 
-        foreach ($payload['seller_plan_group'] as $group) {
+        foreach ((array) ($payload['seller_plan_group'] ?? []) as $group) {
             foreach (($group['seller_plans'] ?? []) as $plan) {
                 $plans[] = $plan;
             }
         }
+
+        // Local plans use the v8 `L{id}` namespace and the same normalized
+        // seller-plan shape, so every existing shop/payment path can consume
+        // them without confusing a local panel id with a Connectix seller id.
+        $plans = array_merge($plans, ($this->localPanels ?? new LocalPanelAccountService(new PanelNodeService))->sellablePlans());
 
         // v8 keeps builder-created custom plans reusable but removes them from
         // every ordinary shop catalogue. Mirror its durable created-id list.
@@ -202,14 +206,13 @@ class PlanService
     {
         $payload = $this->payload();
 
-        if ($payload === null) {
-            return [];
-        }
+        $groups = is_array($payload['groups'] ?? null) ? $payload['groups'] : [];
 
-        $groups = $payload['groups'] ?? null;
-
-        if (! is_array($groups)) {
-            return [];
+        foreach (($this->localPanels ?? new LocalPanelAccountService(new PanelNodeService))->sellablePlans() as $plan) {
+            $name = (string) ($plan['group_name'] ?? '');
+            if ($name !== '' && ! collect($groups)->contains('name', $name)) {
+                $groups[] = ['name' => $name];
+            }
         }
 
         $plans = $this->allPlans();
