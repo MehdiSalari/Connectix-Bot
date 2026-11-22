@@ -227,6 +227,30 @@ class ExtraTrafficTest extends TestCase
         $this->assertSame(['ok' => true, 'limit_bytes' => 1500], $result);
     }
 
+    public function test_reenable_rejection_after_limit_increase_is_manual_review_without_refund(): void
+    {
+        $driver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $driver->shouldReceive('get')->once()->with('remote-user')->andReturn([
+            'limit' => 1000,
+            'used' => 1000,
+            'status' => 'limited',
+        ]);
+        $driver->shouldReceive('setLimit')->once()->with('remote-user', 1000 + 5 * 1073741824);
+        $driver->shouldReceive('setEnabled')->once()->with('remote-user', true)
+            ->andThrow(new PanelDriverException('explicit enable rejection', 400, false));
+        $panels = Mockery::mock(PanelNodeService::class);
+        $panels->shouldReceive('accountDriver')->once()->with(1)->andReturn($driver);
+        $accounts = new LocalPanelAccountService($panels);
+        $service = new ExtraTrafficService($accounts, app(PanelSettingsService::class), app(TelegramService::class));
+
+        $result = $service->purchase('555', 'P1_remote-user', 0, str_repeat('2', 64));
+
+        $this->assertSame(ExtraTrafficOrder::MANUAL_REVIEW, $result['status']);
+        $this->assertSame(75000, app(WalletService::class)->balance('555'));
+        $this->assertSame(1, WalletTransaction::query()->count(), 'A partial remote mutation must not be refunded automatically.');
+        $this->assertStringContainsString('فعال‌سازی اکانت تأیید نشد', (string) $result['order']->review_reason);
+    }
+
     public function test_single_panel_unlimited_account_is_rejected_without_mutation(): void
     {
         $panel = Panel::query()->create([
