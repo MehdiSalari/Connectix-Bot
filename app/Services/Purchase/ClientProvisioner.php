@@ -41,6 +41,7 @@ class ClientProvisioner
         private readonly PaymentService $payments,
         private readonly TelegramService $telegram,
         private readonly PanelSettingsService $settings,
+        private readonly CustomPlanProvisioningService $customPlans,
     ) {}
 
     /**
@@ -95,7 +96,37 @@ class ClientProvisioner
 
         if (in_array($stage, [Payment::PROVISIONING_STAGE_CREATING, Payment::PROVISIONING_STAGE_ADDING_PLAN], true)) {
             try {
-                $plan = $this->plans->findSellableById((string) $payment->plan_id);
+                if ($payment->custom_gb !== null && $payment->custom_days !== null) {
+                    $resolved = $this->customPlans->resolve($payment);
+                    if ($resolved['status'] === 'manual') {
+                        $reason = (string) $resolved['reason'];
+                        if (! $this->payments->queueManualDelivery((int) $payment->id, $reason)) {
+                            return $this->resultAfterLostTransition($payment->fresh(), $reason);
+                        }
+                        $payment->refresh();
+                        $this->notifyManualDelivery($payment, $reason);
+
+                        return ProvisionResult::manualDelivery($payment, $reason);
+                    }
+                    if ($resolved['status'] === 'manual_review') {
+                        $reason = (string) $resolved['reason'];
+                        $this->payments->failProvisioning((int) $payment->id, $reason, ambiguous: true);
+                        $payment->refresh();
+                        $this->notifyReview($payment);
+
+                        return ProvisionResult::needsReview($payment, $reason);
+                    }
+                    if ($resolved['status'] === 'in_progress') {
+                        $reason = (string) $resolved['reason'];
+                        $this->payments->failProvisioning((int) $payment->id, $reason, ambiguous: false);
+                        $payment->refresh();
+
+                        return ProvisionResult::inProgress($payment);
+                    }
+                    $plan = $resolved['plan'];
+                } else {
+                    $plan = $this->plans->findSellableById((string) $payment->plan_id);
+                }
             } catch (\Throwable $e) {
                 $updated = $this->payments->failProvisioning((int) $payment->id, $e->getMessage(), ambiguous: false);
                 $payment->refresh();
@@ -132,6 +163,7 @@ class ClientProvisioner
                         planId: (string) $plan['id'],
                         originPanelId: isset($plan['_panel_id']) ? (int) $plan['_panel_id'] : null,
                         planTitle: (string) ($plan['title'] ?? ''),
+                        pinOriginSeller: ! empty($plan['_pin_seller']),
                     );
                 } catch (\Throwable $e) {
                     return $this->handleWriteFailure($payment, $e);
@@ -222,6 +254,37 @@ class ClientProvisioner
             $this->notifyFailure($payment);
 
             return ProvisionResult::failed($payment, $e->getMessage());
+        }
+    }
+
+    private function notifyManualDelivery(Payment $payment, string $reason): void
+    {
+        $this->send((string) $payment->chat_id, "✅ پرداخت سفارش شما تأیید شد.\n"
+            ."شماره سفارش: <code>{$payment->order_number}</code>\n\n"
+            .'این پلن نیازمند ساخت و تحویل دستی است. پس از آماده‌شدن اطلاعات، برای شما ارسال خواهد شد.');
+
+        $message = "📦 سفارش پلن سفارشی در صف تحویل دستی قرار گرفت.\n"
+            ."سفارش: <code>{$payment->order_number}</code>\n"
+            .'پرداخت: <code>'.(int) $payment->id."</code>\n"
+            .'علت: '.e($reason);
+        foreach ($this->settings->adminIds() as $adminId) {
+            try {
+                $this->telegram->sendMessage((string) $adminId, $message, [
+                    'parse_mode' => 'HTML',
+                    'reply_markup' => json_encode([
+                        'inline_keyboard' => [[[
+                            'text' => '📤 | تحویل اطلاعات اکانت',
+                            'callback_data' => 'customplan_take:'.(int) $payment->id,
+                        ]]],
+                    ], JSON_UNESCAPED_UNICODE),
+                ]);
+            } catch (TelegramApiException $exception) {
+                Log::warning('Could not notify an administrator about manual custom-plan delivery.', [
+                    'payment_id' => $payment->id,
+                    'admin_id' => $adminId,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
         }
     }
 

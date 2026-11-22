@@ -33,12 +33,25 @@ class CustomPlanSetting extends Model
             'min_days' => 'integer',
             'max_days' => 'integer',
             'default_devices' => 'integer',
+            'days_options' => 'array',
+            'special_active' => 'boolean',
+            'eco_active' => 'boolean',
+            'price_per_gb_eco' => 'decimal:0',
+            'price_per_day_eco' => 'decimal:0',
+            'auto_provision' => 'boolean',
+            'match_tolerance' => 'integer',
+            'auto_create_panel' => 'integer',
+            'auto_create_panel_eco' => 'integer',
             'updated_at' => 'datetime',
         ];
     }
 
-    public function priceFor(float $gb, int $days): int
+    public function priceFor(float $gb, int $days, string $tier = 'default'): int
     {
-        return (int) round($gb * (float) $this->price_per_gb + $days * (float) $this->price_per_day);
+        $economic = $tier === 'Economic';
+        $perGb = (float) ($economic ? $this->price_per_gb_eco : $this->price_per_gb);
+        $perDay = (float) ($economic ? $this->price_per_day_eco : $this->price_per_day);
+
+        return (int) (round(($gb * $perGb + $days * $perDay) / 1000) * 1000);
     }
 }

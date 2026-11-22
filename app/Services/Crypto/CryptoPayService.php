@@ -354,10 +354,15 @@ class CryptoPayService
         }
 
         $kind = $mode === 'wallet' ? 'wallet' : 'buy';
+        $customPlan = $kind === 'buy' && ! empty($state['custom_plan']);
 
         // ---- the toman amount ------------------------------------------------
         if ($kind === 'buy') {
-            if (empty($state['plan']) || empty($state['acc'])) {
+            if ($customPlan) {
+                if ((float) ($state['gb'] ?? 0) <= 0 || (int) ($state['days'] ?? 0) <= 0) {
+                    return $this->fail($this->msg('err_order_expired'), $this->homeKb());
+                }
+            } elseif (empty($state['plan']) || empty($state['acc'])) {
                 return $this->fail($this->msg('err_order_expired'), $this->homeKb());
             }
 
@@ -416,14 +421,22 @@ class CryptoPayService
             } else {
                 $paymentId = DB::table('payments')->insertGetId([
                     'chat_id' => (string) $chatId,
-                    'client_id' => ($state['acc'] ?? 'new') === 'new' ? 'new' : (string) $state['acc'],
-                    'plan_id' => (string) $state['plan'],
+                    'client_id' => $customPlan || ($state['acc'] ?? 'new') === 'new' ? 'new' : (string) $state['acc'],
+                    'plan_id' => $customPlan ? 'custom' : (string) $state['plan'],
                     'price' => number_format($toman),
                     'coupon' => $state['coupon_code'] ?? null,
                     'is_paid' => null,
                     'method' => 'crypto_'.$network,
                     'created_at' => $this->now(),
                 ]);
+
+                if ($customPlan) {
+                    DB::table('payments')->where('id', $paymentId)->update([
+                        'custom_gb' => (float) $state['gb'],
+                        'custom_days' => (int) $state['days'],
+                        'custom_group' => (string) ($state['tier'] ?? 'default'),
+                    ]);
+                }
             }
         } else {
             if ($this->wallets->find((string) $chatId) === null) {

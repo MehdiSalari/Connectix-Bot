@@ -14,6 +14,7 @@
                     <option value="pending" {{ $status === 'pending' ? 'selected' : '' }}>در انتظار</option>
                     <option value="processing" {{ $status === 'processing' ? 'selected' : '' }}>در حال ثبت</option>
                     <option value="review" {{ $status === 'review' ? 'selected' : '' }}>نیازمند بررسی دستی</option>
+                    <option value="manual_delivery" {{ $status === 'manual_delivery' ? 'selected' : '' }}>در انتظار تحویل دستی</option>
                     <option value="retryable" {{ $status === 'retryable' ? 'selected' : '' }}>خطای قابل تلاش مجدد</option>
                     <option value="0" {{ $status === '0' ? 'selected' : '' }}>رد شده</option>
                     <option value="1" {{ $status === '1' ? 'selected' : '' }}>تایید شده</option>
@@ -61,6 +62,8 @@
                         <td>
                             @if ($payment->needsProvisioningReview())
                                 <span class="badge no">نیازمند بررسی دستی</span>
+                            @elseif ($payment->provisioning_status === \App\Models\Payment::PROVISIONING_MANUAL_DELIVERY)
+                                <span class="badge wait">در انتظار تحویل دستی</span>
                             @elseif ($payment->provisioning_status === \App\Models\Payment::PROVISIONING_PROCESSING)
                                 <span class="badge wait">در حال ثبت</span>
                             @elseif ($payment->provisioning_status === \App\Models\Payment::PROVISIONING_RETRYABLE_FAILED)

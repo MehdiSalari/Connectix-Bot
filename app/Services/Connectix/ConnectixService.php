@@ -130,6 +130,7 @@ class ConnectixService
         ?string $password = null,
         ?int $originPanelId = null,
         ?string $planTitle = null,
+        bool $pinOriginSeller = false,
     ): array {
         $password ??= $this->generatePassword();
 
@@ -149,7 +150,7 @@ class ConnectixService
             $body['chat_id'] = (string) $chatId;
         }
 
-        return $this->postMultipart('clients/store', $body, $originPanelId, $planTitle);
+        return $this->postMultipart('clients/store', $body, $originPanelId, $planTitle, $pinOriginSeller);
     }
 
     /**
@@ -396,14 +397,14 @@ class ConnectixService
         return $this->get('seller/balance');
     }
 
-    public function checkSellerPlanPrice(array $body): array
+    public function checkSellerPlanPrice(array $body, ?int $originPanelId = null): array
     {
-        return $this->post('plans/check-price', $body);
+        return $this->post('plans/check-price', $body, $originPanelId);
     }
 
-    public function storeSellerPlan(array $body): array
+    public function storeSellerPlan(array $body, ?int $originPanelId = null): array
     {
-        return $this->post('plans/store', $body);
+        return $this->post('plans/store', $body, $originPanelId);
     }
 
     public function deleteSellerPlan(string $planId): array
@@ -424,15 +425,15 @@ class ConnectixService
      *
      * @throws ConnectixApiException
      */
-    public function getSellerPlansPayload(): array
+    public function getSellerPlansPayload(?int $originPanelId = null): array
     {
-        $payload = $this->get('plans', ['is_archived' => 'false']);
+        $payload = $this->get('plans', ['is_archived' => 'false'], $originPanelId);
         $plans = $payload['plans'] ?? null;
 
-        $originPanelId = $this->lastAccountId ?? 0;
+        $originPanelId = $this->lastAccountId ?? $originPanelId ?? 0;
 
-        // v8 returns grouped seller plans. Preserve each group while attaching
-        // the source seller id to every plan for later cross-account mapping.
+        // v8 can return grouped or flat seller plans. Preserve groups while
+        // always fetching options: the plan builder needs both groups and periods.
         if (! is_array($plans) && is_array($payload['seller_plan_group'] ?? null)) {
             foreach ($payload['seller_plan_group'] as $groupIndex => $group) {
                 if (! is_array($group) || ! is_array($group['seller_plans'] ?? null)) {
@@ -453,24 +454,31 @@ class ConnectixService
                 );
             }
 
-            return $payload;
-        }
-        if (! is_array($plans)) {
-            throw new ConnectixApiException('The Seller API returned an invalid plan catalogue.', 'plans');
-        }
-
-        $normalized = array_map(fn (mixed $plan): array => $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => $originPanelId], $plans);
-        foreach ($normalized as $plan) {
-            $id = (string) ($plan['id'] ?? '');
-            if ($id !== '') {
-                $this->sellerPlansByAccount[$originPanelId][$id] = $plan;
+            $plans = [];
+            foreach ($payload['seller_plan_group'] as $group) {
+                foreach ((array) ($group['seller_plans'] ?? []) as $plan) {
+                    if (is_array($plan)) {
+                        $plans[] = $plan;
+                    }
+                }
             }
+        } elseif (! is_array($plans)) {
+            throw new ConnectixApiException('The Seller API returned an invalid plan catalogue.', 'plans');
+        } else {
+            $normalized = array_map(fn (mixed $plan): array => $this->normalizePlan(is_array($plan) ? $plan : []) + ['_panel_id' => $originPanelId], $plans);
+            foreach ($normalized as $plan) {
+                $id = (string) ($plan['id'] ?? '');
+                if ($id !== '') {
+                    $this->sellerPlansByAccount[$originPanelId][$id] = $plan;
+                }
+            }
+            $payload['seller_plan_group'] = [['seller_plans' => $normalized]];
         }
         $groups = [];
         $periods = [];
 
         try {
-            $options = $this->get('plans/options');
+            $options = $this->get('plans/options', [], $originPanelId);
             foreach (($options['groups'] ?? []) as $group) {
                 if (is_array($group) && isset($group['id'])) {
                     $groups[] = [
@@ -494,6 +502,18 @@ class ConnectixService
         }
 
         if ($groups === []) {
+            foreach ((array) ($payload['groups'] ?? []) as $group) {
+                if (is_array($group) && isset($group['name'])) {
+                    $groups[] = [
+                        'id' => $group['id'] ?? $group['name'],
+                        'name' => (string) $group['name'],
+                        'fa_name' => $group['fa_name'] ?? null,
+                    ];
+                }
+            }
+        }
+
+        if ($groups === []) {
             foreach ($plans as $plan) {
                 $group = is_array($plan['group'] ?? null) ? $plan['group'] : [];
                 if (isset($group['id']) && ! collect($groups)->contains('id', $group['id'])) {
@@ -503,9 +523,10 @@ class ConnectixService
         }
 
         return [
-            'seller_plan_group' => [['seller_plans' => $normalized]],
+            'seller_plan_group' => $payload['seller_plan_group'] ?? [['seller_plans' => $normalized ?? []]],
             'groups' => $groups,
             'periods' => $periods,
+            '_panel_id' => $originPanelId,
         ];
     }
 
@@ -698,9 +719,9 @@ class ConnectixService
      *
      * @throws ConnectixApiException
      */
-    private function get(string $endpoint, array $query = []): array
+    private function get(string $endpoint, array $query = [], ?int $originPanelId = null): array
     {
-        return $this->send('get', $endpoint, ['query' => $query]);
+        return $this->send('get', $endpoint, ['query' => $query], originPanelId: $originPanelId);
     }
 
     /**
@@ -717,9 +738,9 @@ class ConnectixService
     /** @param array<string, scalar|null> $body
      * @return array<string, mixed>
      */
-    private function postMultipart(string $endpoint, array $body, ?int $originPanelId = null, ?string $planTitle = null): array
+    private function postMultipart(string $endpoint, array $body, ?int $originPanelId = null, ?string $planTitle = null, bool $pinOriginSeller = false): array
     {
-        return $this->send('multipart', $endpoint, ['multipart' => $body], null, true, $originPanelId, $planTitle);
+        return $this->send('multipart', $endpoint, ['multipart' => $body], null, true, $originPanelId, $planTitle, $pinOriginSeller);
     }
 
     /**
@@ -741,6 +762,7 @@ class ConnectixService
         bool $authenticated = true,
         ?int $originPanelId = null,
         ?string $planTitle = null,
+        bool $pinOriginSeller = false,
     ): array {
         // Explicit tokens are used by setup/test actions and must never silently
         // fall through to another seller account.
@@ -788,10 +810,18 @@ class ConnectixService
         $body = (array) ($options['json'] ?? $options['multipart'] ?? []);
         $clientId = trim((string) ($query['id'] ?? $body['id'] ?? ''));
         $clientScoped = $clientId !== '' || ($path === 'clients' && isset($query['username']));
-        $pinned = in_array($path, ['plans/check-price', 'plans/store', 'plans/delete'], true);
+        $pinned = (in_array($path, ['plans', 'plans/check-price', 'plans/store', 'plans/delete'], true) && $originPanelId !== null)
+            || ($pinOriginSeller && in_array($path, ['clients/store', 'clients/add-plan'], true) && $originPanelId !== null)
+            || ($path === 'plans/options' && $originPanelId !== null);
 
         if ($pinned) {
-            $accounts = [reset($accounts)];
+            $target = $originPanelId !== null
+                ? collect($accounts)->first(static fn (array $account): bool => (int) $account['id'] === $originPanelId)
+                : reset($accounts);
+            if (! is_array($target)) {
+                throw new ConnectixApiException('The seller account that supplied the custom plan metadata is no longer active.', $path, 503);
+            }
+            $accounts = [$target];
         } elseif ($clientId !== '') {
             try {
                 $owner = $this->accounts->ownerMap([$clientId])[$clientId] ?? 0;

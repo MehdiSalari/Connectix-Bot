@@ -38,6 +38,15 @@ class CustomPlanConfigService
         'min_days' => 1,
         'max_days' => 365,
         'default_devices' => 1,
+        'days_options' => '[7,14,30,60,90,180,270,360]',
+        'special_active' => true,
+        'eco_active' => true,
+        'price_per_gb_eco' => 3500,
+        'price_per_day_eco' => 700,
+        'auto_provision' => true,
+        'match_tolerance' => 50,
+        'auto_create_panel' => 0,
+        'auto_create_panel_eco' => 0,
     ];
 
     /**
@@ -56,6 +65,8 @@ class CustomPlanConfigService
                 $settings[$key] = $row->{$key} ?? $default;
             }
         }
+
+        $settings['days_options'] = self::normalizeDaysOptions($settings['days_options']);
 
         $stored = DB::table('panel_settings')
             ->whereIn('setting_key', self::TEXT_KEYS)
@@ -116,6 +127,15 @@ class CustomPlanConfigService
                 'min_days' => $minDays,
                 'max_days' => $maxDays,
                 'default_devices' => max(1, (int) ($values['default_devices'] ?? 1)),
+                'days_options' => self::normalizeDaysOptions($values['days_options'] ?? null),
+                'special_active' => (bool) ($values['special_active'] ?? false),
+                'eco_active' => (bool) ($values['eco_active'] ?? false),
+                'price_per_gb_eco' => (int) round((float) str_replace(',', '', (string) ($values['price_per_gb_eco'] ?? 0))),
+                'price_per_day_eco' => (int) round((float) str_replace(',', '', (string) ($values['price_per_day_eco'] ?? 0))),
+                'auto_provision' => (bool) ($values['auto_provision'] ?? false),
+                'match_tolerance' => max(0, min(1000, (int) ($values['match_tolerance'] ?? 50))),
+                'auto_create_panel' => (int) ($values['auto_create_panel'] ?? 0),
+                'auto_create_panel_eco' => (int) ($values['auto_create_panel_eco'] ?? 0),
                 'updated_at' => now(),
             ],
         );
@@ -134,13 +154,28 @@ class CustomPlanConfigService
     /**
      * The price for a custom request: gb × per-GB + days × per-day.
      */
-    public function priceFor(float $gb, int $days): int
+    public function priceFor(float $gb, int $days, string $tier = 'default'): int
     {
         $settings = $this->all();
+        $economic = $tier === 'Economic';
+        $perGb = (float) ($economic ? $settings['price_per_gb_eco'] : $settings['price_per_gb']);
+        $perDay = (float) ($economic ? $settings['price_per_day_eco'] : $settings['price_per_day']);
 
-        return (int) round(
-            $gb * (float) $settings['price_per_gb'] + $days * (float) $settings['price_per_day']
-        );
+        return (int) (round(($gb * $perGb + $days * $perDay) / 1000) * 1000);
+    }
+
+    /** @return list<int> */
+    public static function normalizeDaysOptions(mixed $raw): array
+    {
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : preg_split('/[,\s]+/', trim($raw), -1, PREG_SPLIT_NO_EMPTY);
+        }
+
+        $days = array_values(array_unique(array_filter(array_map('intval', (array) $raw), static fn (int $day): bool => $day > 0)));
+        sort($days);
+
+        return $days !== [] ? $days : [7, 14, 30, 60, 90, 180, 270, 360];
     }
 
     // -----------------------------------------------------------------

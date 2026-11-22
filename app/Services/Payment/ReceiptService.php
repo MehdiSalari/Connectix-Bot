@@ -14,6 +14,7 @@ use App\Services\Panel\PanelSettingsService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\ClientProvisioner;
 use App\Services\Purchase\PurchaseService;
+use App\Services\Shop\CustomPlanBotService;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
 use App\Services\Wallet\DepositService;
@@ -67,6 +68,10 @@ class ReceiptService
      */
     public function submitPurchase(User $user, array $state, string $fileId): ?Payment
     {
+        if (! empty($state['custom_plan'])) {
+            return $this->submitCustomPurchase($user, $state, $fileId);
+        }
+
         $plan = $this->plans->findSellableById((string) ($state['plan'] ?? ''));
 
         if ($plan === null) {
@@ -136,6 +141,70 @@ class ReceiptService
             ],
         ]);
 
+        $this->state->clear($user);
+
+        return $payment;
+    }
+
+    /** Card-to-card receipt for a custom GB/day order. */
+    private function submitCustomPurchase(User $user, array $state, string $fileId): ?Payment
+    {
+        $gb = (float) ($state['gb'] ?? 0);
+        $days = (int) ($state['days'] ?? 0);
+        $tier = (string) ($state['tier'] ?? 'default');
+        $price = (int) round((float) ($state['final_price'] ?? 0));
+        $current = CustomPlanBotService::priceFor($gb, $days, $tier);
+
+        if (! $current['ok'] || $price <= 0 || (int) $current['total'] !== $price) {
+            Log::warning('A custom-plan receipt arrived with stale or invalid pricing.', [
+                'chat_id' => (string) $user->chat_id,
+            ]);
+
+            return null;
+        }
+
+        $payment = $this->payments->create(
+            chatId: $user->chat_id,
+            clientId: Payment::NEW_CLIENT,
+            planId: 'custom',
+            price: (string) $price,
+            method: PaymentMethod::Card,
+            status: null,
+        );
+
+        if ($payment === null) {
+            return null;
+        }
+
+        $payment->forceFill([
+            'custom_gb' => $gb,
+            'custom_days' => $days,
+            'custom_group' => $tier,
+        ])->save();
+
+        if ($this->settleWaitingFromSms($price)) {
+            $this->state->clear($user);
+
+            return $payment->refresh();
+        }
+
+        $this->notifyReceiptReceived(
+            $user,
+            "✅ سند پرداخت شما دریافت شد.\n\n⭐ نوع سرویس: ".($tier === 'Economic' ? 'اقتصادی' : 'ویژه')
+            .'\n📦 حجم: '.rtrim(rtrim(number_format($gb, 2, '.', ''), '0'), '.')." گیگابایت\n⏳ مدت: {$days} روز\n\n⌛ لطفاً منتظر تأیید بمانید."
+        );
+
+        $caption = "📃 رسید سفارش پلن سفارشی\n\n"
+            .'👤 کاربر: '.(string) ($user->telegram_id ?? $user->chat_id)."\n"
+            .'⭐ نوع سرویس: '.($tier === 'Economic' ? 'اقتصادی' : 'ویژه')."\n"
+            .'📦 حجم: '.rtrim(rtrim(number_format($gb, 2, '.', ''), '0'), '.')." گیگابایت\n"
+            .'⏳ مدت: '.$days." روز\n"
+            .'💵 مبلغ: '.number_format($price).' تومان';
+
+        $this->forwardReceipt($fileId, $caption, [[
+            ['text' => '❌ | رد', 'callback_data' => 'payment_reject:'.$payment->id],
+            ['text' => '✅ | تأیید', 'callback_data' => 'payment_accept:'.$payment->id],
+        ]]);
         $this->state->clear($user);
 
         return $payment;
@@ -252,7 +321,7 @@ class ReceiptService
 
             $result = $this->provisioner->provision($payment);
 
-            if (! $result->isProvisioned() && ! $result->isAlreadyDecided()) {
+            if (! $result->isProvisioned() && ! $result->isAlreadyDecided() && ! $result->awaitsManualDelivery()) {
                 Log::error('A receipt-first bank SMS was reserved, but provisioning needs admin review.', [
                     'payment_id' => $payment->id,
                     'reason' => $result->reason,

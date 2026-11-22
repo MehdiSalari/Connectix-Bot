@@ -6,12 +6,17 @@
 
         <div class="card">
             <h2>پلن سفارشی (حجم و زمان دلخواه)</h2>
-            <p class="muted">قیمت هر گیگابایت/روز و محدودیت‌های قابل انتخاب کاربر. پنل Connectix در حال حاضر API برای ساخت خودکار پلن جدید ندارد؛ با تایید هر درخواست، ادمین باید پلن را دستی روی پنل بسازد و اطلاعات اکانت را به ربات بدهد.</p>
+            <p class="muted">تنظیم قیمت، دو نوع سرویس ویژه/اقتصادی، بازه‌های زمانی و سیاست انتخاب پنل برای درخواست‌های حجم و زمان دلخواه.</p>
 
             <label class="check">
                 <input type="checkbox" name="is_active" value="1" @checked($settings['is_active'])>
                 فعال بودن دکمه «حجم و زمان دلخواه» در ربات
             </label>
+
+            <div class="row">
+                <label class="check"><input type="checkbox" name="special_active" value="1" @checked($settings['special_active'])> فعال بودن سرویس ویژه</label>
+                <label class="check"><input type="checkbox" name="eco_active" value="1" @checked($settings['eco_active'])> فعال بودن سرویس اقتصادی</label>
+            </div>
 
             <div class="row">
                 <div>
@@ -24,6 +29,12 @@
                     <input type="number" id="price_per_day" name="price_per_day" min="0" step="1"
                            value="{{ old('price_per_day', $settings['price_per_day']) }}">
                 </div>
+            </div>
+
+            <h3>قیمت‌گذاری اقتصادی</h3>
+            <div class="row">
+                <div><label for="price_per_gb_eco">قیمت هر گیگابایت اقتصادی</label><input type="number" id="price_per_gb_eco" name="price_per_gb_eco" min="0" value="{{ old('price_per_gb_eco', $settings['price_per_gb_eco']) }}"></div>
+                <div><label for="price_per_day_eco">قیمت هر روز اقتصادی</label><input type="number" id="price_per_day_eco" name="price_per_day_eco" min="0" value="{{ old('price_per_day_eco', $settings['price_per_day_eco']) }}"></div>
             </div>
 
             <div class="row">
@@ -40,6 +51,11 @@
                         <p class="muted">{{ $message }}</p>
                     @enderror
                 </div>
+            </div>
+
+            <div class="field">
+                <label for="days_options">مدت‌های قابل انتخاب (روز، با کاما جدا شوند)</label>
+                <input type="text" id="days_options" name="days_options" value="{{ old('days_options', implode(',', $settings['days_options'])) }}" placeholder="7,14,30,60,90,180,270,360">
             </div>
 
             <div class="row">
@@ -62,8 +78,24 @@
                 <label for="default_devices">تعداد دستگاه پیش‌فرض برای پلن‌های سفارشی</label>
                 <input type="number" id="default_devices" name="default_devices" min="1"
                        value="{{ old('default_devices', $settings['default_devices']) }}">
-                <p class="muted hint">این عدد فقط برای اطلاع خودتان هنگام ساخت پلن روی پنل Connectix نمایش داده می‌شود.</p>
+                <p class="muted hint">برای ساخت پلن‌های خودکار روی Seller API و پنل‌های محلی استفاده می‌شود.</p>
             </div>
+
+            <label class="check"><input type="checkbox" name="auto_provision" value="1" @checked($settings['auto_provision'])> تلاش برای ساخت خودکار اکانت پس از تأیید پرداخت</label>
+            <div class="field"><label for="match_tolerance">حداکثر درصد اضافه‌حجم/مدت برای تطبیق پلن موجود</label><input type="number" id="match_tolerance" name="match_tolerance" min="0" max="1000" value="{{ old('match_tolerance', $settings['match_tolerance']) }}"></div>
+
+            @foreach (['auto_create_panel' => 'پنل سرویس ویژه', 'auto_create_panel_eco' => 'پنل سرویس اقتصادی'] as $field => $label)
+                <div class="field">
+                    <label for="{{ $field }}">{{ $label }}</label>
+                    <select id="{{ $field }}" name="{{ $field }}">
+                        <option value="0" @selected((int) old($field, $settings[$field]) === 0)>دستی (بدون ساخت خودکار)</option>
+                        <option value="-1" @selected((int) old($field, $settings[$field]) === -1)>Connectix Seller API</option>
+                        @foreach ($localPanels as $panel)
+                            <option value="{{ $panel->id }}" @selected((int) old($field, $settings[$field]) === (int) $panel->id)>{{ $panel->name }} ({{ $panel->type }})</option>
+                        @endforeach
+                    </select>
+                </div>
+            @endforeach
 
             <div class="field">
                 <label for="text_ask_gb">پیام درخواست حجم دلخواه (اختیاری)</label>

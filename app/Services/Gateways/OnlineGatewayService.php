@@ -154,9 +154,14 @@ class OnlineGatewayService
         $mode = $mode === 'wallet' ? 'wallet' : 'buy';
         $payment = null;
         $walletTransaction = null;
+        $customPlan = $mode === 'buy' && ! empty($state['custom_plan']);
 
         if ($mode === 'wallet') {
             $amountToman = (int) ($state['amount'] ?? $amountToman);
+        } elseif ($customPlan) {
+            $planId = 'custom';
+            $price = (string) (int) round((float) ($state['final_price'] ?? $state['price'] ?? 0));
+            $amountToman = (int) $price;
         } else {
             $planId = trim((string) ($state['plan'] ?? ''));
             $price = $this->purchase->priceFor($state);
@@ -177,8 +182,8 @@ class OnlineGatewayService
         }
 
         if ($mode === 'buy') {
-            $plan = $planId !== '' ? $this->plans->findSellableById($planId) : null;
-            $clientId = $this->purchase->resolveClientId($state);
+            $plan = $customPlan ? ['id' => 'custom'] : ($planId !== '' ? $this->plans->findSellableById($planId) : null);
+            $clientId = $customPlan ? Payment::NEW_CLIENT : $this->purchase->resolveClientId($state);
 
             if ($plan === null || $clientId === null) {
                 return ['ok' => false, 'text' => 'اطلاعات سفارش معتبر نیست؛ لطفاً خرید را از ابتدا انجام دهید.', 'kb' => [], 'order' => null];
@@ -211,6 +216,14 @@ class OnlineGatewayService
 
             if ($payment === null) {
                 return ['ok' => false, 'text' => 'ثبت سفارش ناموفق بود؛ لطفاً دوباره تلاش کنید.', 'kb' => [], 'order' => null];
+            }
+
+            if ($customPlan) {
+                $payment->forceFill([
+                    'custom_gb' => (float) ($state['gb'] ?? 0),
+                    'custom_days' => (int) ($state['days'] ?? 0),
+                    'custom_group' => (string) ($state['tier'] ?? 'default'),
+                ])->save();
             }
         }
 

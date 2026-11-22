@@ -70,6 +70,9 @@ class AdminOrderController extends Controller
             if ($result->isProvisioned()) {
                 return back()->with('success', "سفارش {$payment->order_number} با موفقیت Provision شد.");
             }
+            if ($result->awaitsManualDelivery()) {
+                return back()->with('success', 'پرداخت تأیید شد و سفارش در صف تحویل دستی قرار گرفت.');
+            }
             if ($result->needsManualReview()) {
                 return back()->with('warning', 'نتیجه درخواست به پنل مبهم است؛ سفارش برای بررسی دستی قفل شد و دوباره ارسال نمی‌شود.');
             }

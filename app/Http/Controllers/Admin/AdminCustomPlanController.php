@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Panel;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Shop\CustomPlanConfigService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -33,15 +35,24 @@ class AdminCustomPlanController extends Controller
         return view('admin.custom-plan.index', [
             'appName' => app(PanelSettingsService::class)->appName(),
             'settings' => $settings,
+            'localPanels' => Panel::query()->where('is_active', true)->where('type', '!=', 'connectix')->orderBy('name')->get(['id', 'name', 'type']),
             // The fork's live pricing example, computed from the stored rates.
             'exampleGb' => 20,
             'exampleDays' => 30,
-            'examplePrice' => $this->plans->priceFor(20, 30),
+            'examplePrice' => $this->plans->priceFor(20, 30, 'default'),
         ]);
     }
 
     public function update(Request $request): RedirectResponse
     {
+        $allowedPanelIds = Panel::query()
+            ->where('is_active', true)
+            ->where('type', '!=', 'connectix')
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        $allowedPanelIds = array_merge([0, -1], $allowedPanelIds);
+
         $validated = $request->validate([
             'is_active' => ['nullable', 'boolean'],
             'price_per_gb' => ['required', 'numeric', 'min:0'],
@@ -51,6 +62,15 @@ class AdminCustomPlanController extends Controller
             'min_days' => ['required', 'integer', 'min:1'],
             'max_days' => ['required', 'integer', 'min:1'],
             'default_devices' => ['required', 'integer', 'min:1'],
+            'days_options' => ['nullable', 'string', 'max:500'],
+            'special_active' => ['nullable', 'boolean'],
+            'eco_active' => ['nullable', 'boolean'],
+            'price_per_gb_eco' => ['nullable', 'numeric', 'min:0'],
+            'price_per_day_eco' => ['nullable', 'numeric', 'min:0'],
+            'auto_provision' => ['nullable', 'boolean'],
+            'match_tolerance' => ['nullable', 'integer', 'min:0', 'max:1000'],
+            'auto_create_panel' => ['nullable', 'integer', Rule::in($allowedPanelIds)],
+            'auto_create_panel_eco' => ['nullable', 'integer', Rule::in($allowedPanelIds)],
             'text_ask_gb' => ['nullable', 'string', 'max:1000'],
             'text_ask_days' => ['nullable', 'string', 'max:1000'],
             'text_summary_title' => ['nullable', 'string', 'max:500'],
@@ -66,6 +86,15 @@ class AdminCustomPlanController extends Controller
                 'min_days' => $validated['min_days'],
                 'max_days' => $validated['max_days'],
                 'default_devices' => $validated['default_devices'],
+                'days_options' => $validated['days_options'] ?? '',
+                'special_active' => $request->boolean('special_active'),
+                'eco_active' => $request->boolean('eco_active'),
+                'price_per_gb_eco' => $validated['price_per_gb_eco'] ?? 3500,
+                'price_per_day_eco' => $validated['price_per_day_eco'] ?? 700,
+                'auto_provision' => $request->boolean('auto_provision'),
+                'match_tolerance' => $validated['match_tolerance'] ?? 50,
+                'auto_create_panel' => $validated['auto_create_panel'] ?? 0,
+                'auto_create_panel_eco' => $validated['auto_create_panel_eco'] ?? 0,
                 'text_ask_gb' => $validated['text_ask_gb'] ?? '',
                 'text_ask_days' => $validated['text_ask_days'] ?? '',
                 'text_summary_title' => $validated['text_summary_title'] ?? '',

@@ -26,6 +26,8 @@ final class ProvisionResult
 
     public const NEEDS_REVIEW = 'needs_review';
 
+    public const MANUAL_DELIVERY = 'manual_delivery';
+
     /**
      * @param  array<string, mixed>  $client  The panel's view of the account.
      */
@@ -76,6 +78,11 @@ final class ProvisionResult
         return new self(self::NEEDS_REVIEW, $payment, reason: $reason);
     }
 
+    public static function manualDelivery(Payment $payment, string $reason): self
+    {
+        return new self(self::MANUAL_DELIVERY, $payment, reason: $reason);
+    }
+
     public function isProvisioned(): bool
     {
         return $this->status === self::PROVISIONED;
@@ -99,6 +106,11 @@ final class ProvisionResult
     public function needsManualReview(): bool
     {
         return $this->status === self::NEEDS_REVIEW;
+    }
+
+    public function awaitsManualDelivery(): bool
+    {
+        return $this->status === self::MANUAL_DELIVERY;
     }
 
     /**

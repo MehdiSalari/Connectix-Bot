@@ -6,7 +6,7 @@
 
 > ممیزی و انتقال قابلیت‌های بسته `admins-clean-v8-final (1).zip` در چک‌لیست مستقل [`admins-clean-v8-port-checklist.md`](admins-clean-v8-port-checklist.md) و ماتریس [`admins-clean-v8-feature-matrix.md`](admins-clean-v8-feature-matrix.md) پیگیری می‌شود؛ این چک‌لیست تاریخی Airoxnet برای آن بسته مرجع کامل محسوب نمی‌شود.
 >
-> وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در 2026-11-22 با `893 passed / 3795 assertions` سبز است؛ تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند.
+> وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در آخرین اجرای 2026-11-22 پس از اصلاح seller pinning با `900 passed / 3838 assertions` سبز شد. تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند. جزئیات انتقال Custom Plan v8 در دو سند مرجع مستقل ثبت شده و فعلاً `partial` است: مسیر Connectix پویا/امن پیاده شده، اما driver ساخت اکانت روی پنل‌های محلی هنوز وجود ندارد و آن مسیر به تحویل دستی می‌رود.
 
 ---
 

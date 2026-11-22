@@ -25,6 +25,8 @@ class Payment extends Model
 
     public const PROVISIONING_RETRYABLE_FAILED = 'retryable_failed';
 
+    public const PROVISIONING_MANUAL_DELIVERY = 'manual_delivery';
+
     public const PROVISIONING_MANUAL_REVIEW = 'manual_review';
 
     public const PROVISIONING_COMPLETED = 'completed';
@@ -40,6 +42,8 @@ class Payment extends Model
     public const PROVISIONING_STAGE_PLAN_ADDED = 'plan_added';
 
     public const PROVISIONING_STAGE_COMPLETED = 'completed';
+
+    public const PROVISIONING_STAGE_AWAITING_MANUAL_DELIVERY = 'awaiting_manual_delivery';
 
     protected $table = 'payments';
 

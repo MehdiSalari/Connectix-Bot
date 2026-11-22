@@ -191,6 +191,7 @@ class PaymentService
             ->whereIn('payments.provisioning_status', [Payment::PROVISIONING_PENDING, Payment::PROVISIONING_RETRYABLE_FAILED]))
             ->when($status === 'processing', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_PROCESSING))
             ->when($status === 'review', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_MANUAL_REVIEW))
+            ->when($status === 'manual_delivery', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_MANUAL_DELIVERY))
             ->when($status === 'retryable', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_RETRYABLE_FAILED))
             ->when(in_array($status, ['0', '1'], true), fn (Builder $nested) => $nested->where('payments.is_paid', $status))
             ->when($method !== '', fn (Builder $nested) => $nested->where('payments.method', $method));
@@ -440,6 +441,39 @@ class PaymentService
             ]);
 
         return $updated > 0;
+    }
+
+    /** Mark a paid custom order as awaiting a human to create/send its account. */
+    public function queueManualDelivery(int $paymentId, string $reason): bool
+    {
+        return DB::transaction(function () use ($paymentId, $reason): bool {
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->first();
+            if ($payment === null
+                || $payment->is_paid === PaymentStatus::Rejected
+                || ! $payment->custom_gb
+                || $payment->provisioning_status !== Payment::PROVISIONING_PROCESSING) {
+                return false;
+            }
+
+            if ($payment->is_paid === PaymentStatus::Paid
+                && $payment->provisioning_status === Payment::PROVISIONING_MANUAL_DELIVERY) {
+                return true;
+            }
+
+            if ($payment->is_paid->isDecided()) {
+                return false;
+            }
+
+            $payment->forceFill([
+                'is_paid' => PaymentStatus::Paid,
+                'provisioning_status' => Payment::PROVISIONING_MANUAL_DELIVERY,
+                'provisioning_stage' => Payment::PROVISIONING_STAGE_AWAITING_MANUAL_DELIVERY,
+                'provisioning_started_at' => null,
+                'provisioning_error' => mb_substr($reason, 0, 2000),
+            ])->save();
+
+            return true;
+        });
     }
 
     /** Atomically mark the payment paid only after the remote write is confirmed. */

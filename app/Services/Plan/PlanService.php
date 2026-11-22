@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Services\Plan;
 
 use App\Exceptions\ConnectixApiException;
+use App\Models\CustomPlanPlan;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Panel\PanelSettingsService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Seller plan catalogue and the Connectix plan title grammar.
@@ -109,6 +111,32 @@ class PlanService
             foreach (($group['seller_plans'] ?? []) as $plan) {
                 $plans[] = $plan;
             }
+        }
+
+        // v8 keeps builder-created custom plans reusable but removes them from
+        // every ordinary shop catalogue. Mirror its durable created-id list.
+        try {
+            if (Schema::hasTable('custom_plan_plan_registry')) {
+                $hiddenIds = CustomPlanPlan::query()
+                    ->where('created_by_builder', true)
+                    ->where('status', 'ready')
+                    ->whereNotNull('seller_plan_id')
+                    ->pluck('seller_plan_id')
+                    ->map(static fn ($id): string => (string) $id)
+                    ->all();
+
+                if ($hiddenIds !== []) {
+                    $hidden = array_fill_keys($hiddenIds, true);
+                    $plans = array_values(array_filter(
+                        $plans,
+                        static fn (array $plan): bool => ! isset($hidden[(string) ($plan['id'] ?? '')]),
+                    ));
+                }
+            }
+        } catch (\Throwable $exception) {
+            Log::warning('Builder-created custom plans could not be filtered from the public catalogue.', [
+                'error' => $exception->getMessage(),
+            ]);
         }
 
         return $plans;

@@ -138,6 +138,14 @@ class AdminHandler implements UpdateHandler
             );
         }
 
+        if ($result->awaitsManualDelivery()) {
+            return $this->captionResult(
+                "✅ پرداخت تأیید شد؛ سفارش در صف ساخت و تحویل دستی قرار گرفت.\nاطلاعات اکانت را پس از آماده‌سازی از مسیر تحویل دستی ارسال کنید.",
+                '📦 | در انتظار تحویل دستی',
+                'customplan_take:'.$paymentId,
+            );
+        }
+
         if ($result->isInProgress()) {
             return $this->captionResult(
                 '⏳ ثبت سفارش در حال انجام است؛ از ارسال مجدد درخواست خودداری کنید.',
@@ -341,13 +349,13 @@ class AdminHandler implements UpdateHandler
     /**
      * @return array{caption: string, reply_markup: string}
      */
-    private function captionResult(string $caption, string $button): array
+    private function captionResult(string $caption, string $button, string $callback = 'not'): array
     {
         return [
             'caption' => $caption,
             'reply_markup' => json_encode([
                 'inline_keyboard' => [
-                    [['text' => $button, 'callback_data' => 'not']],
+                    [['text' => $button, 'callback_data' => $callback]],
                 ],
             ], JSON_UNESCAPED_UNICODE),
         ];

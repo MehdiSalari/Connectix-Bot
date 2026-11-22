@@ -55,6 +55,15 @@ class AdminCustomPlanTest extends TestCase
             'min_days' => '7',
             'max_days' => '365',
             'default_devices' => '2',
+            'days_options' => '7,14,30,60',
+            'special_active' => '1',
+            'eco_active' => '1',
+            'price_per_gb_eco' => '3500',
+            'price_per_day_eco' => '700',
+            'auto_provision' => '1',
+            'match_tolerance' => '50',
+            'auto_create_panel' => '-1',
+            'auto_create_panel_eco' => '0',
         ], $overrides);
     }
 
@@ -88,6 +97,14 @@ class AdminCustomPlanTest extends TestCase
         $this->assertSame(7, $row->min_days);
         $this->assertSame(365, $row->max_days);
         $this->assertSame(2, $row->default_devices);
+        $this->assertSame([7, 14, 30, 60], $row->days_options);
+        $this->assertTrue((bool) $row->special_active);
+        $this->assertTrue((bool) $row->eco_active);
+        $this->assertSame('3500', (string) $row->price_per_gb_eco);
+        $this->assertSame('700', (string) $row->price_per_day_eco);
+        $this->assertTrue((bool) $row->auto_provision);
+        $this->assertSame(50, $row->match_tolerance);
+        $this->assertSame(-1, $row->auto_create_panel);
     }
 
     public function test_saving_again_updates_the_same_row(): void
