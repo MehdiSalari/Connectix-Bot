@@ -4,7 +4,7 @@
 مستند تغییرات: `AIROXNET_CHANGES.md` — اسکیمای دیتابیس: `setup/migrations.php` + `database.sql`.
 قاعده: هر آیتم فقط بعد از **سبز شدن تست‌های خودش** تیک می‌خورد؛ هیچ آیتمی بدون تست قبول نیست.
 
-> ممیزی و انتقال قابلیت‌های نمونه `admins-clean-v6.zip` در چک‌لیست مستقل [`admins-clean-v6-port-checklist.md`](admins-clean-v6-port-checklist.md) پیگیری می‌شود؛ این چک‌لیست تاریخی Airoxnet برای آن نمونه مرجع کامل محسوب نمی‌شود.
+> ممیزی و انتقال قابلیت‌های بسته `admins-clean-v8-final (1).zip` در چک‌لیست مستقل [`admins-clean-v8-port-checklist.md`](admins-clean-v8-port-checklist.md) و ماتریس [`admins-clean-v8-feature-matrix.md`](admins-clean-v8-feature-matrix.md) پیگیری می‌شود؛ این چک‌لیست تاریخی Airoxnet برای آن بسته مرجع کامل محسوب نمی‌شود.
 
 ---
 
