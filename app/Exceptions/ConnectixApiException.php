@@ -33,11 +33,13 @@ class ConnectixApiException extends Exception
         );
     }
 
-    public static function transport(string $endpoint, string $reason): self
+    public static function transport(string $endpoint, string $reason, ?Throwable $previous = null): self
     {
         return new self(
             sprintf('Connectix API [%s] could not be reached: %s', $endpoint, LogRedaction::mask($reason)),
             $endpoint,
+            null,
+            $previous,
         );
     }
 

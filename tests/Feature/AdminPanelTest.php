@@ -254,6 +254,31 @@ class AdminPanelTest extends TestCase
 
     public function test_the_order_list_renders_and_decides(): void
     {
+        Http::fake([
+            'seller-api.connectix.vip/externel/v1/plans*' => Http::response([
+                'seller_plan_group' => [[
+                    'name' => 'Premium',
+                    'seller_plans' => [[
+                        'id' => 'plan-x',
+                        'title' => '(2x) 30GB-1M + 3D + Economic',
+                        'type' => 'Premium',
+                        'is_displayed_in_robot' => true,
+                    ]],
+                ]],
+            ]),
+            'seller-api.connectix.vip/externel/v1/clients/store' => Http::response(['client_id' => 'admin-order-client'], 200),
+            'seller-api.connectix.vip/externel/v1/clients/show*' => Http::response([
+                'client' => [
+                    'id' => 'admin-order-client',
+                    'username' => 'admin-order-user',
+                    'password' => 'test-pass',
+                    'count_of_devices' => 2,
+                    'plans' => [['name' => '(2x) 30GB-1M + 3D + Economic']],
+                ],
+            ], 200),
+            'api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
         $user = $this->makeUser();
         $payment = $this->makePayment($user);
 
@@ -266,7 +291,12 @@ class AdminPanelTest extends TestCase
             ->post(route('admin.orders.decide', $payment), ['action' => 'accept'])
             ->assertRedirect();
 
-        $this->assertDatabaseHas('payments', ['id' => $payment->id, 'is_paid' => '1']);
+        $this->assertDatabaseHas('payments', [
+            'id' => $payment->id,
+            'is_paid' => '1',
+            'provisioning_status' => Payment::PROVISIONING_COMPLETED,
+            'client_id' => 'admin-order-client',
+        ]);
     }
 
     public function test_a_decided_order_cannot_be_decided_again(): void

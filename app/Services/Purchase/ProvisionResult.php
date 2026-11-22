@@ -22,6 +22,10 @@ final class ProvisionResult
 
     public const FAILED = 'failed';
 
+    public const IN_PROGRESS = 'in_progress';
+
+    public const NEEDS_REVIEW = 'needs_review';
+
     /**
      * @param  array<string, mixed>  $client  The panel's view of the account.
      */
@@ -62,6 +66,16 @@ final class ProvisionResult
         return new self(self::FAILED, $payment, reason: $reason);
     }
 
+    public static function inProgress(Payment $payment): self
+    {
+        return new self(self::IN_PROGRESS, $payment);
+    }
+
+    public static function needsReview(Payment $payment, string $reason): self
+    {
+        return new self(self::NEEDS_REVIEW, $payment, reason: $reason);
+    }
+
     public function isProvisioned(): bool
     {
         return $this->status === self::PROVISIONED;
@@ -75,6 +89,16 @@ final class ProvisionResult
     public function isFailed(): bool
     {
         return $this->status === self::FAILED;
+    }
+
+    public function isInProgress(): bool
+    {
+        return $this->status === self::IN_PROGRESS;
+    }
+
+    public function needsManualReview(): bool
+    {
+        return $this->status === self::NEEDS_REVIEW;
     }
 
     /**

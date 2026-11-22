@@ -99,6 +99,8 @@ class ConnectixApiRetryTest extends TestCase
             $this->fail('the transport failure must surface');
         } catch (ConnectixApiException $e) {
             $this->assertSame(1, $attempts, 'a POST is sent exactly once so no second account appears');
+            $this->assertNull($e->statusCode(), 'a transport failure has no HTTP response status');
+            $this->assertInstanceOf(ConnectionException::class, $e->getPrevious(), 'the transport cause is retained so provisioning can classify the result as ambiguous');
         }
     }
 

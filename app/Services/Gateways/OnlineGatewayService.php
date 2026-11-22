@@ -726,6 +726,14 @@ class OnlineGatewayService
                 $result = $this->provisioner->provision($payment);
                 $payment->refresh();
 
+                if ($result->needsManualReview()) {
+                    return $this->setSettlementStatus($order, 'REVIEW', 'provisioning_ambiguous');
+                }
+
+                if ($result->isInProgress()) {
+                    return $this->setSettlementStatus($order, 'PENDING', 'provision_in_progress');
+                }
+
                 if ($result->isFailed()) {
                     return $this->setSettlementStatus($order, 'PENDING', 'provision_retry');
                 }
@@ -764,11 +772,11 @@ class OnlineGatewayService
     /** @return array{status: string, message: string} */
     private function setSettlementStatus(GatewayOrder $order, string $status, ?string $note, bool $paid = false): array
     {
-        DB::transaction(function () use ($order, $status, $note, $paid): void {
+        $updated = DB::transaction(function () use ($order, $status, $note, $paid): bool {
             $locked = GatewayOrder::query()->whereKey($order->id)->lockForUpdate()->first();
 
             if ($locked === null || $locked->status !== 'PROCESSING') {
-                return;
+                return false;
             }
 
             $locked->forceFill([
@@ -777,7 +785,17 @@ class OnlineGatewayService
                 'paid_at' => $paid ? Carbon::now('Asia/Tehran') : null,
                 'updated_at' => Carbon::now('Asia/Tehran'),
             ])->save();
+
+            return true;
         });
+
+        if ($updated && $status === 'REVIEW' && $note !== 'provisioning_ambiguous') {
+            $this->notifyGatewayReview(
+                $order,
+                $note ?? 'settlement_review',
+                (string) ($order->payment_id ?? $order->id),
+            );
+        }
 
         return match ($status) {
             'COMPLETED' => ['status' => 'PAID', 'message' => 'پرداخت با موفقیت تایید و تسویه شد.'],

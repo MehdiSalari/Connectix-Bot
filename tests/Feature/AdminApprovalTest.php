@@ -343,15 +343,14 @@ class AdminApprovalTest extends TestCase
     // -----------------------------------------------------------------
 
     /**
-     * The panel refuses to create the client while the administrator
-     * approves. The money is taken but the account does not exist, so the
-     * order stays open for a retry; only the buyer is told what happened.
+     * A 500 after a write is ambiguous: the panel may have committed the
+     * operation before producing the error, so the order must be reviewed.
      *
      * Legacy stopped at a log line and left the receipt untouched - and left
      * the buyer silent about a payment it had already taken. The caption
      * stays untouched here too; the admin alert is what legacy never had.
      */
-    public function test_a_panel_failure_during_acceptance_leaves_the_order_pending(): void
+    public function test_an_ambiguous_create_failure_requires_manual_review(): void
     {
         $this->refake([
             'https://seller-api.connectix.vip/externel/v1/clients/store' => Http::response(
@@ -369,22 +368,28 @@ class AdminApprovalTest extends TestCase
 
         $this->assertSame(PaymentStatus::Pending, $payment->is_paid);
         $this->assertSame('new', $payment->client_id);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->provisioning_status);
 
         $this->assertStringContainsString(
-            '❌ ساخت اکانت شما با خطا مواجه شد.',
+            'وضعیت سفارش شما نیازمند بررسی است.',
             implode("\n", $this->sentMessages()),
         );
 
-        $this->assertSame([], $this->editCaptions());
-        $this->assertSame(['رکورد مورد نظر یافت نشد.'], $this->answerCallbackTexts());
+        $reviewNoticeCount = count($this->sentMessages());
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_accept:'.$payment->id), $buyer);
+        $this->assertSame(1, $this->storeCalls(), 'an ambiguous create must never be sent twice');
+        $this->assertCount($reviewNoticeCount, $this->sentMessages(), 'a repeated review click must not resend the customer/admin alert');
+
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_reject:'.$payment->id), $buyer);
+        $payment->refresh();
+        $this->assertSame(PaymentStatus::Pending, $payment->is_paid, 'manual review cannot be rejected before reconciliation');
     }
 
     /**
-     * Same for a renewal: the order only ever moves to paid once the panel
-     * accepted the plan, so a failed add-plan keeps it pending and the
-     * administrator can approve again once the panel recovers.
+     * The same ambiguity rule applies to renewals: a 500 cannot prove that
+     * add-plan did not commit, so a second approval must not issue another POST.
      */
-    public function test_an_add_plan_failure_during_a_renewal_leaves_the_order_pending(): void
+    public function test_an_ambiguous_add_plan_failure_requires_manual_review(): void
     {
         $this->refake([
             'https://seller-api.connectix.vip/externel/v1/clients/add-plan' => Http::response(
@@ -409,13 +414,58 @@ class AdminApprovalTest extends TestCase
 
         $this->assertSame(PaymentStatus::Pending, $payment->is_paid);
         $this->assertSame('acme-uuid', $payment->client_id);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->provisioning_status);
 
         $this->assertStringContainsString(
-            '❌ ساخت اکانت شما با خطا مواجه شد.',
+            'وضعیت سفارش شما نیازمند بررسی است.',
             implode("\n", $this->sentMessages()),
         );
 
-        $this->assertSame([], $this->editCaptions());
+        $reviewNoticeCount = count($this->sentMessages());
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_accept:'.$payment->id), $buyer);
+        $this->assertSame(1, $this->recorded()->filter(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), 'clients/add-plan'))->count());
+        $this->assertCount($reviewNoticeCount, $this->sentMessages(), 'a repeated review click must not resend the customer/admin alert');
+    }
+
+    public function test_a_stale_worker_that_may_have_written_remotely_is_escalated_and_not_retried(): void
+    {
+        $buyer = $this->makeBuyer();
+        $payment = $this->makePayment();
+        $payment->forceFill([
+            'provisioning_status' => Payment::PROVISIONING_PROCESSING,
+            'provisioning_stage' => Payment::PROVISIONING_STAGE_CREATING,
+            'provisioning_started_at' => now()->subMinutes(6),
+        ])->save();
+
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_accept:'.$payment->id), $buyer);
+
+        $payment->refresh();
+
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->provisioning_status);
+        $this->assertSame(0, $this->storeCalls(), 'the stale in-flight create must not be sent again');
+        $this->assertStringContainsString('وضعیت سفارش شما نیازمند بررسی است.', implode("\n", $this->sentMessages()));
+        $this->assertStringContainsString('نیازمند بررسی دستی', implode("\n", $this->sentMessages()));
+    }
+
+    public function test_a_completed_provisioning_marker_without_paid_status_is_persistently_escalated(): void
+    {
+        $buyer = $this->makeBuyer();
+        $payment = $this->makePayment();
+        $payment->forceFill([
+            'provisioning_status' => Payment::PROVISIONING_COMPLETED,
+            'provisioning_stage' => Payment::PROVISIONING_STAGE_COMPLETED,
+            'is_paid' => null,
+        ])->save();
+
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_accept:'.$payment->id), $buyer);
+
+        $payment->refresh();
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->provisioning_status);
+        $this->assertSame(0, $this->storeCalls());
+
+        $noticeCount = count($this->sentMessages());
+        $this->app->make(AdminHandler::class)->handle($this->pressAs('payment_accept:'.$payment->id), $buyer);
+        $this->assertCount($noticeCount, $this->sentMessages(), 'the persisted review state prevents duplicate alerts');
     }
 
     /**

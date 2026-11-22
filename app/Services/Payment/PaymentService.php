@@ -186,7 +186,12 @@ class PaymentService
 
         // A pending order is the row with a NULL is_paid, not a value: the
         // tri-state is why the enum has a Pending case that writes null.
-        $builder->when($status === 'pending', fn (Builder $nested) => $nested->whereNull('payments.is_paid'))
+        $builder->when($status === 'pending', fn (Builder $nested) => $nested
+            ->whereNull('payments.is_paid')
+            ->whereIn('payments.provisioning_status', [Payment::PROVISIONING_PENDING, Payment::PROVISIONING_RETRYABLE_FAILED]))
+            ->when($status === 'processing', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_PROCESSING))
+            ->when($status === 'review', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_MANUAL_REVIEW))
+            ->when($status === 'retryable', fn (Builder $nested) => $nested->where('payments.provisioning_status', Payment::PROVISIONING_RETRYABLE_FAILED))
             ->when(in_array($status, ['0', '1'], true), fn (Builder $nested) => $nested->where('payments.is_paid', $status))
             ->when($method !== '', fn (Builder $nested) => $nested->where('payments.method', $method));
 
@@ -262,6 +267,219 @@ class PaymentService
     }
 
     /**
+     * Claim the one external provisioning attempt for this payment.
+     *
+     * A stale worker that stopped while a write was in flight is never
+     * reclaimed for another POST. Only stages recorded after a confirmed
+     * successful write (`client_created` / `plan_added`) may resume safely.
+     *
+     * @return array{status: string, stage?: string, is_new_account?: bool, notify_review?: bool}
+     */
+    public function claimProvisioning(int $paymentId): array
+    {
+        return DB::transaction(function () use ($paymentId): array {
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->first();
+
+            if ($payment === null) {
+                return ['status' => 'missing'];
+            }
+
+            if ($payment->is_paid->isDecided()) {
+                return ['status' => 'already_decided'];
+            }
+
+            $status = (string) ($payment->provisioning_status ?? Payment::PROVISIONING_PENDING);
+            $stage = (string) ($payment->provisioning_stage ?? Payment::PROVISIONING_STAGE_NONE);
+
+            if ($status === Payment::PROVISIONING_MANUAL_REVIEW) {
+                return ['status' => 'manual_review'];
+            }
+
+            if ($status === Payment::PROVISIONING_COMPLETED) {
+                Log::critical('A payment has completed provisioning state but is not marked paid.', [
+                    'payment_id' => $paymentId,
+                ]);
+
+                $payment->forceFill([
+                    'provisioning_status' => Payment::PROVISIONING_MANUAL_REVIEW,
+                    'provisioning_started_at' => null,
+                    'provisioning_error' => 'Provisioning is marked completed but payment status is not paid.',
+                ])->save();
+
+                return ['status' => 'manual_review', 'notify_review' => true];
+            }
+
+            if ($status === Payment::PROVISIONING_PROCESSING) {
+                $leaseIsFresh = $payment->provisioning_started_at !== null
+                    && $payment->provisioning_started_at->gt(now()->subMinutes(5));
+
+                if ($leaseIsFresh) {
+                    return ['status' => 'in_progress'];
+                }
+
+                if (! in_array($stage, [
+                    Payment::PROVISIONING_STAGE_CLIENT_CREATED,
+                    Payment::PROVISIONING_STAGE_PLAN_ADDED,
+                ], true)) {
+                    $payment->forceFill([
+                        'provisioning_status' => Payment::PROVISIONING_MANUAL_REVIEW,
+                        'provisioning_started_at' => null,
+                        'provisioning_error' => 'A worker stopped while an external write may have been in flight.',
+                    ])->save();
+
+                    return ['status' => 'manual_review', 'notify_review' => true];
+                }
+            } elseif (! in_array($status, [
+                Payment::PROVISIONING_PENDING,
+                Payment::PROVISIONING_RETRYABLE_FAILED,
+            ], true)) {
+                $payment->forceFill([
+                    'provisioning_status' => Payment::PROVISIONING_MANUAL_REVIEW,
+                    'provisioning_started_at' => null,
+                    'provisioning_error' => 'Unknown provisioning state requires operator review.',
+                ])->save();
+
+                return ['status' => 'manual_review', 'notify_review' => true];
+            }
+
+            if ($stage === Payment::PROVISIONING_STAGE_NONE) {
+                $stage = $payment->isNewClient()
+                    ? Payment::PROVISIONING_STAGE_CREATING
+                    : Payment::PROVISIONING_STAGE_ADDING_PLAN;
+            }
+
+            if (! in_array($stage, [
+                Payment::PROVISIONING_STAGE_CREATING,
+                Payment::PROVISIONING_STAGE_CLIENT_CREATED,
+                Payment::PROVISIONING_STAGE_ADDING_PLAN,
+                Payment::PROVISIONING_STAGE_PLAN_ADDED,
+            ], true)) {
+                $payment->forceFill([
+                    'provisioning_status' => Payment::PROVISIONING_MANUAL_REVIEW,
+                    'provisioning_started_at' => null,
+                    'provisioning_error' => 'Unknown provisioning stage requires operator review.',
+                ])->save();
+
+                return ['status' => 'manual_review', 'notify_review' => true];
+            }
+
+            $payment->forceFill([
+                'provisioning_status' => Payment::PROVISIONING_PROCESSING,
+                'provisioning_stage' => $stage,
+                'provisioning_started_at' => now(),
+                'provisioning_attempts' => (int) $payment->provisioning_attempts + 1,
+                'provisioning_error' => null,
+            ])->save();
+
+            return [
+                'status' => 'claimed',
+                'stage' => $stage,
+                'is_new_account' => in_array($stage, [
+                    Payment::PROVISIONING_STAGE_CREATING,
+                    Payment::PROVISIONING_STAGE_CLIENT_CREATED,
+                ], true),
+            ];
+        });
+    }
+
+    /** Persist the returned client id before performing any follow-up GET. */
+    public function recordClientCreated(int $paymentId, string $clientId): bool
+    {
+        return DB::transaction(function () use ($paymentId, $clientId): bool {
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->first();
+
+            if ($payment === null
+                || $payment->provisioning_status !== Payment::PROVISIONING_PROCESSING
+                || $payment->provisioning_stage !== Payment::PROVISIONING_STAGE_CREATING) {
+                return false;
+            }
+
+            $payment->forceFill([
+                'client_id' => $clientId,
+                'provisioning_stage' => Payment::PROVISIONING_STAGE_CLIENT_CREATED,
+            ])->save();
+
+            return true;
+        });
+    }
+
+    /** Persist confirmation of add-plan before performing the follow-up GET. */
+    public function recordPlanAdded(int $paymentId): bool
+    {
+        return DB::transaction(function () use ($paymentId): bool {
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->first();
+
+            if ($payment === null
+                || $payment->provisioning_status !== Payment::PROVISIONING_PROCESSING
+                || $payment->provisioning_stage !== Payment::PROVISIONING_STAGE_ADDING_PLAN) {
+                return false;
+            }
+
+            $payment->forceFill([
+                'provisioning_stage' => Payment::PROVISIONING_STAGE_PLAN_ADDED,
+            ])->save();
+
+            return true;
+        });
+    }
+
+    /**
+     * Record a safe retryable failure or an ambiguous external-write outcome.
+     */
+    public function failProvisioning(int $paymentId, string $error, bool $ambiguous): bool
+    {
+        $updated = Payment::query()
+            ->whereKey($paymentId)
+            ->where('provisioning_status', Payment::PROVISIONING_PROCESSING)
+            ->update([
+                'provisioning_status' => $ambiguous
+                    ? Payment::PROVISIONING_MANUAL_REVIEW
+                    : Payment::PROVISIONING_RETRYABLE_FAILED,
+                'provisioning_started_at' => null,
+                'provisioning_error' => mb_substr($error, 0, 2000),
+            ]);
+
+        return $updated > 0;
+    }
+
+    /** Atomically mark the payment paid only after the remote write is confirmed. */
+    public function completeProvisioning(int $paymentId): bool
+    {
+        return DB::transaction(function () use ($paymentId): bool {
+            $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->first();
+
+            if ($payment === null) {
+                return false;
+            }
+
+            if ($payment->is_paid === PaymentStatus::Paid
+                && $payment->provisioning_status === Payment::PROVISIONING_COMPLETED) {
+                return true;
+            }
+
+            if ($payment->is_paid->isDecided()
+                || $payment->provisioning_status !== Payment::PROVISIONING_PROCESSING
+                || ! in_array($payment->provisioning_stage, [
+                    Payment::PROVISIONING_STAGE_CLIENT_CREATED,
+                    Payment::PROVISIONING_STAGE_PLAN_ADDED,
+                ], true)) {
+                return false;
+            }
+
+            $payment->forceFill([
+                'is_paid' => PaymentStatus::Paid,
+                'provisioning_status' => Payment::PROVISIONING_COMPLETED,
+                'provisioning_stage' => Payment::PROVISIONING_STAGE_COMPLETED,
+                'provisioning_started_at' => null,
+                'provisioning_completed_at' => now(),
+                'provisioning_error' => null,
+            ])->save();
+
+            return true;
+        });
+    }
+
+    /**
      * Mark an order as paid.
      *
      * Returns false without writing when the order was already decided, which
@@ -298,6 +516,14 @@ class PaymentService
             }
 
             if ($payment->is_paid->isDecided()) {
+                return false;
+            }
+
+            if (in_array((string) $payment->provisioning_status, [
+                Payment::PROVISIONING_PROCESSING,
+                Payment::PROVISIONING_MANUAL_REVIEW,
+                Payment::PROVISIONING_COMPLETED,
+            ], true)) {
                 return false;
             }
 

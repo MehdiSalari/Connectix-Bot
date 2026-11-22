@@ -12,6 +12,9 @@
                 <select name="status" id="order-status">
                     <option value="">همه</option>
                     <option value="pending" {{ $status === 'pending' ? 'selected' : '' }}>در انتظار</option>
+                    <option value="processing" {{ $status === 'processing' ? 'selected' : '' }}>در حال ثبت</option>
+                    <option value="review" {{ $status === 'review' ? 'selected' : '' }}>نیازمند بررسی دستی</option>
+                    <option value="retryable" {{ $status === 'retryable' ? 'selected' : '' }}>خطای قابل تلاش مجدد</option>
                     <option value="0" {{ $status === '0' ? 'selected' : '' }}>رد شده</option>
                     <option value="1" {{ $status === '1' ? 'selected' : '' }}>تایید شده</option>
                 </select>
@@ -56,9 +59,17 @@
                         <td class="ltr">{{ $payment->coupon ?? '—' }}</td>
                         <td>{{ $payment->method?->label() ?? '—' }}</td>
                         <td>
-                            <span class="badge {{ $payment->is_paid->isDecided() ? ($payment->is_paid->value === '1' ? 'ok' : 'no') : 'wait' }}">
-                                {{ $payment->is_paid->label() }}
-                            </span>
+                            @if ($payment->needsProvisioningReview())
+                                <span class="badge no">نیازمند بررسی دستی</span>
+                            @elseif ($payment->provisioning_status === \App\Models\Payment::PROVISIONING_PROCESSING)
+                                <span class="badge wait">در حال ثبت</span>
+                            @elseif ($payment->provisioning_status === \App\Models\Payment::PROVISIONING_RETRYABLE_FAILED)
+                                <span class="badge wait">خطای قابل تلاش مجدد</span>
+                            @else
+                                <span class="badge {{ $payment->is_paid->isDecided() ? ($payment->is_paid->value === '1' ? 'ok' : 'no') : 'wait' }}">
+                                    {{ $payment->is_paid->label() }}
+                                </span>
+                            @endif
                         </td>
                         <td>{{ $payment->created_at?->format('Y-m-d H:i') }}</td>
                         <td class="cell-actions">
@@ -69,7 +80,7 @@
                                     data-order-details="{{ $payment->id }}"
                                     data-order-label="{{ $payment->order_number }}">جزئیات</button>
 
-                            @if ($payment->isPending())
+                            @if ($payment->canBeDecided())
                                 <form method="post" action="{{ route('admin.orders.decide', $payment) }}" class="inline-form">
                                     @csrf
                                     <button type="submit" name="action" value="accept" class="btn">تایید</button>

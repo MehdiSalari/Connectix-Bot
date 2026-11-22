@@ -19,6 +19,28 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class Payment extends Model
 {
+    public const PROVISIONING_PENDING = 'pending';
+
+    public const PROVISIONING_PROCESSING = 'processing';
+
+    public const PROVISIONING_RETRYABLE_FAILED = 'retryable_failed';
+
+    public const PROVISIONING_MANUAL_REVIEW = 'manual_review';
+
+    public const PROVISIONING_COMPLETED = 'completed';
+
+    public const PROVISIONING_STAGE_NONE = 'none';
+
+    public const PROVISIONING_STAGE_CREATING = 'creating';
+
+    public const PROVISIONING_STAGE_CLIENT_CREATED = 'client_created';
+
+    public const PROVISIONING_STAGE_ADDING_PLAN = 'adding_plan';
+
+    public const PROVISIONING_STAGE_PLAN_ADDED = 'plan_added';
+
+    public const PROVISIONING_STAGE_COMPLETED = 'completed';
+
     protected $table = 'payments';
 
     public $timestamps = false;
@@ -30,6 +52,8 @@ class Payment extends Model
         return [
             'method' => PaymentMethod::class,
             'created_at' => 'datetime',
+            'provisioning_started_at' => 'datetime',
+            'provisioning_completed_at' => 'datetime',
         ];
     }
 
@@ -88,5 +112,20 @@ class Payment extends Model
     public function isPending(): bool
     {
         return ! $this->is_paid->isDecided();
+    }
+
+    /** Whether an operator may accept or reject this order without overriding an external-write lock. */
+    public function canBeDecided(): bool
+    {
+        return $this->isPending()
+            && in_array((string) ($this->provisioning_status ?? self::PROVISIONING_PENDING), [
+                self::PROVISIONING_PENDING,
+                self::PROVISIONING_RETRYABLE_FAILED,
+            ], true);
+    }
+
+    public function needsProvisioningReview(): bool
+    {
+        return $this->provisioning_status === self::PROVISIONING_MANUAL_REVIEW;
     }
 }

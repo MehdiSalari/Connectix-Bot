@@ -131,8 +131,25 @@ class AdminHandler implements UpdateHandler
             return $this->alreadyDecidedCaption($payment);
         }
 
+        if ($result->needsManualReview()) {
+            return $this->captionResult(
+                "⚠️ نتیجه درخواست به پنل قطعی نیست.\nسفارش برای بررسی دستی متوقف شد و نباید دوباره Provision شود.",
+                '⚠️ | نیازمند بررسی دستی',
+            );
+        }
+
+        if ($result->isInProgress()) {
+            return $this->captionResult(
+                '⏳ ثبت سفارش در حال انجام است؛ از ارسال مجدد درخواست خودداری کنید.',
+                '⏳ | در حال ثبت',
+            );
+        }
+
         if ($result->isFailed()) {
-            return null;
+            return $this->captionResult(
+                '❌ پنل درخواست را نپذیرفت. سفارش باز مانده و پس از رفع علت می‌توان دوباره تلاش کرد.',
+                '❌ | خطا - قابل تلاش مجدد',
+            );
         }
 
         $username = $this->payments->buyer($payment)?->telegram_id ?? '';
@@ -162,7 +179,20 @@ class AdminHandler implements UpdateHandler
             return $this->alreadyDecidedCaption($payment);
         }
 
-        $this->payments->markRejected($paymentId);
+        if (! $payment->canBeDecided()) {
+            if ($payment->needsProvisioningReview()) {
+                return $this->captionResult(
+                    '⚠️ این سفارش نتیجه مبهمی در پنل دارد و تا بررسی دستی قابل رد یا تایید نیست.',
+                    '⚠️ | نیازمند بررسی دستی',
+                );
+            }
+
+            return $this->captionResult('⏳ این سفارش در حال ثبت است؛ تصمیم جدید پذیرفته نمی‌شود.', '⏳ | در حال ثبت');
+        }
+
+        if (! $this->payments->markRejected($paymentId)) {
+            return $this->alreadyDecidedCaption($payment);
+        }
         $this->notifyBuyerRejected($payment);
 
         $caption = "❌ سفارش شماره <code>{$payment->order_number}</code> تایید نشد\n\n"

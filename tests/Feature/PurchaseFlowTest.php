@@ -920,7 +920,8 @@ class PurchaseFlowTest extends TestCase
         $payment = Payment::query()->firstOrFail();
 
         $this->assertTrue($payment->isPending(), 'an order that produced no account stays open for a retry');
-        $this->assertStringContainsString('ساخت اکانت شما با خطا مواجه شد', $this->lastMessage());
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->provisioning_status);
+        $this->assertStringContainsString('نیازمند بررسی دستی است', $this->lastMessage());
         $this->assertNull(Client::query()->first());
     }
 

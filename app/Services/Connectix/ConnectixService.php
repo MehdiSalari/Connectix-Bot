@@ -598,7 +598,7 @@ class ConnectixService
                 'error' => $e->getMessage(),
             ]);
 
-            throw ConnectixApiException::transport($endpoint, $e->getMessage());
+            throw ConnectixApiException::transport($endpoint, $e->getMessage(), $e);
         }
 
         return $this->decode($endpoint, $response);

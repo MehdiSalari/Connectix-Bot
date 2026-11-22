@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Purchase;
 
+use App\Exceptions\ConnectixApiException;
 use App\Exceptions\TelegramApiException;
 use App\Models\Client;
 use App\Models\Payment;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Panel\PanelSettingsService;
 use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
 use App\Services\Telegram\TelegramService;
@@ -38,6 +40,7 @@ class ClientProvisioner
         private readonly PlanService $plans,
         private readonly PaymentService $payments,
         private readonly TelegramService $telegram,
+        private readonly PanelSettingsService $settings,
     ) {}
 
     /**
@@ -54,116 +57,251 @@ class ClientProvisioner
             return ProvisionResult::alreadyDecided($payment);
         }
 
-        $plan = $this->plans->findSellableById((string) $payment->plan_id);
-
-        if ($plan === null) {
-            Log::error('The plan on the order is no longer offered by the panel.', [
-                'payment_id' => $payment->id,
-                'plan_id' => $payment->plan_id,
-            ]);
-
-            return ProvisionResult::failed($payment, 'The plan is no longer offered.');
+        if ($payment->needsProvisioningReview()) {
+            return ProvisionResult::needsReview($payment, (string) $payment->provisioning_error);
         }
 
         $user = $this->payments->buyer($payment);
 
         if ($user === null) {
-            Log::error('The order has no buyer to provision for.', [
-                'payment_id' => $payment->id,
-                'chat_id' => $payment->chat_id,
-            ]);
-
             return ProvisionResult::failed($payment, 'The buyer is unknown.');
         }
 
-        // Captured before the panel work: creating the account replaces the
-        // 'new' placeholder with the real id, and the success message has to
-        // describe the operation that was ordered, not the final column value.
-        $isNewAccount = $payment->isNewClient();
+        $claim = $this->payments->claimProvisioning((int) $payment->id);
+
+        if ($claim['status'] === 'already_decided') {
+            return ProvisionResult::alreadyDecided($payment);
+        }
+        if ($claim['status'] === 'in_progress') {
+            return ProvisionResult::inProgress($payment);
+        }
+        if ($claim['status'] === 'manual_review') {
+            $payment->refresh();
+
+            if ($claim['notify_review'] ?? false) {
+                $this->notifyReview($payment);
+            }
+
+            return ProvisionResult::needsReview($payment, (string) $payment->provisioning_error);
+        }
+        if ($claim['status'] !== 'claimed') {
+            return ProvisionResult::failed($payment, 'The provisioning claim could not be acquired.');
+        }
+
+        $payment->refresh();
+        $stage = (string) $claim['stage'];
+        $isNewAccount = (bool) $claim['is_new_account'];
+        $plan = null;
+
+        if (in_array($stage, [Payment::PROVISIONING_STAGE_CREATING, Payment::PROVISIONING_STAGE_ADDING_PLAN], true)) {
+            try {
+                $plan = $this->plans->findSellableById((string) $payment->plan_id);
+            } catch (\Throwable $e) {
+                $updated = $this->payments->failProvisioning((int) $payment->id, $e->getMessage(), ambiguous: false);
+                $payment->refresh();
+
+                if (! $updated) {
+                    return $this->resultAfterLostTransition($payment, $e->getMessage());
+                }
+
+                return ProvisionResult::failed($payment, $e->getMessage());
+            }
+
+            if ($plan === null) {
+                $reason = 'The plan is no longer offered.';
+                $updated = $this->payments->failProvisioning((int) $payment->id, $reason, ambiguous: false);
+                $payment->refresh();
+
+                if (! $updated) {
+                    return $this->resultAfterLostTransition($payment, $reason);
+                }
+
+                $this->notifyFailure($payment);
+
+                return ProvisionResult::failed($payment, $reason);
+            }
+        }
 
         try {
-            $client = $isNewAccount
-                ? $this->createAccount($payment, $user, $plan)
-                : $this->renewAccount($payment, $plan);
+            if ($stage === Payment::PROVISIONING_STAGE_CREATING) {
+                try {
+                    $response = $this->connectix->createClient(
+                        name: $user->name,
+                        chatId: $user->chat_id,
+                        telegramUsername: $user->telegram_id,
+                        planId: (string) $plan['id'],
+                    );
+                } catch (\Throwable $e) {
+                    return $this->handleWriteFailure($payment, $e);
+                }
+
+                $clientId = trim((string) ($response['client_id'] ?? ''));
+
+                if ($clientId === '') {
+                    return $this->markManualReview($payment, 'Seller API accepted the create request but returned no client id.');
+                }
+
+                if (! $this->payments->recordClientCreated((int) $payment->id, $clientId)) {
+                    return $this->markManualReview($payment, 'The client was created but its id could not be durably attached to the payment.');
+                }
+
+                $payment->forceFill(['client_id' => $clientId])->syncOriginal();
+                $stage = Payment::PROVISIONING_STAGE_CLIENT_CREATED;
+            } elseif ($stage === Payment::PROVISIONING_STAGE_ADDING_PLAN) {
+                try {
+                    $this->connectix->addPlanToClient((string) $payment->client_id, (string) $plan['id']);
+                } catch (\Throwable $e) {
+                    return $this->handleWriteFailure($payment, $e);
+                }
+
+                if (! $this->payments->recordPlanAdded((int) $payment->id)) {
+                    return $this->markManualReview($payment, 'The plan was added but the successful write could not be durably recorded.');
+                }
+
+                $stage = Payment::PROVISIONING_STAGE_PLAN_ADDED;
+            }
+
+            // From these stages onward only reads/local writes are allowed.
+            // A retry can safely resume without creating another account or
+            // adding the same plan a second time.
+            $clientId = (string) $payment->client_id;
+            $client = $this->connectix->getClientData($clientId);
+
+            if ($client === null) {
+                throw new \RuntimeException('Seller API did not return the client after the confirmed write.');
+            }
+
+            if ($stage === Payment::PROVISIONING_STAGE_CLIENT_CREATED) {
+                $this->storeClient($clientId, $user, $client);
+            } elseif (isset($client['count_of_devices'])) {
+                Client::query()
+                    ->whereKey($clientId)
+                    ->update(['count_of_devices' => (int) $client['count_of_devices']]);
+            }
+
+            if (! $this->payments->completeProvisioning((int) $payment->id)) {
+                throw new \RuntimeException('The account is ready but the payment could not be marked completed.');
+            }
+
+            $payment->refresh();
+            try {
+                $this->notifySuccess($payment, $user, $client, $isNewAccount);
+            } catch (\Throwable $notificationError) {
+                // Provisioning is already committed. Rendering a fallback plan
+                // label or delivering the message must never turn that success
+                // into a retryable failure (or tell the buyer it failed).
+                Log::warning('The account was provisioned but its success notification could not be prepared.', [
+                    'payment_id' => $payment->id,
+                    'error' => $notificationError->getMessage(),
+                ]);
+            }
+
+            return ProvisionResult::provisioned($payment, $user, $client);
         } catch (\Throwable $e) {
-            Log::error('Provisioning failed for a paid order.', [
+            Log::error('Provisioning could not finish after the external write was confirmed.', [
                 'payment_id' => $payment->id,
                 'client_id' => $payment->client_id,
+                'stage' => $stage,
                 'error' => $e->getMessage(),
             ]);
+
+            $updated = $this->payments->failProvisioning((int) $payment->id, $e->getMessage(), ambiguous: false);
+            $payment->refresh();
+
+            if (! $updated) {
+                return $this->resultAfterLostTransition($payment, $e->getMessage());
+            }
 
             $this->notifyFailure($payment);
 
             return ProvisionResult::failed($payment, $e->getMessage());
         }
-
-        // Legacy marked the order paid after the account was ready, so a
-        // panel failure leaves the order open for a retry instead of quietly
-        // recording a purchase that did not happen.
-        $this->payments->markPaid((int) $payment->id);
-
-        $this->notifySuccess($payment, $user, $client, $isNewAccount);
-
-        return ProvisionResult::provisioned($payment, $user, $client);
     }
 
-    /**
-     * Create a brand new client and store its credentials.
-     *
-     * @param  array<string, mixed>  $plan
-     * @return array<string, mixed> The panel's view of the new client.
-     */
-    private function createAccount(Payment $payment, User $user, array $plan): array
+    private function handleWriteFailure(Payment $payment, \Throwable $exception): ProvisionResult
     {
-        $response = $this->connectix->createClient(
-            name: $user->name,
-            chatId: $user->chat_id,
-            telegramUsername: $user->telegram_id,
-            planId: (string) $plan['id'],
-        );
+        $ambiguous = ! $this->isDefiniteRejection($exception);
+        $reason = $exception->getMessage();
 
-        $clientId = (string) ($response['client_id'] ?? '');
+        $updated = $this->payments->failProvisioning((int) $payment->id, $reason, $ambiguous);
+        $payment->refresh();
 
-        if ($clientId === '') {
-            throw new \RuntimeException('The panel did not return a client id.');
+        if (! $updated) {
+            return $this->resultAfterLostTransition($payment, $reason);
         }
 
-        // The panel is the source of truth for the generated credentials, so
-        // the record is read back rather than assembled from the create call.
-        $client = $this->connectix->getClientData($clientId) ?? $response;
+        Log::error($ambiguous
+            ? 'Connectix write outcome is ambiguous; automatic retry has been disabled.'
+            : 'Connectix rejected a provisioning write; a safe retry remains possible.', [
+                'payment_id' => $payment->id,
+                'stage' => $payment->provisioning_stage,
+                'http_status' => $exception instanceof ConnectixApiException ? $exception->statusCode() : null,
+                'error' => $reason,
+            ]);
 
-        $this->storeClient($clientId, $user, $client);
-        $this->payments->attachClientId((int) $payment->id, $clientId);
+        if ($ambiguous) {
+            $this->notifyReview($payment);
 
-        $payment->forceFill(['client_id' => $clientId])->syncOriginal();
+            return ProvisionResult::needsReview($payment, $reason);
+        }
 
-        return $client;
+        $this->notifyFailure($payment);
+
+        return ProvisionResult::failed($payment, $reason);
     }
 
-    /**
-     * Add the plan to an existing client.
-     *
-     * @param  array<string, mixed>  $plan
-     * @return array<string, mixed> The refreshed client.
-     */
-    private function renewAccount(Payment $payment, array $plan): array
+    private function markManualReview(Payment $payment, string $reason): ProvisionResult
     {
-        $clientId = (string) $payment->client_id;
+        $updated = $this->payments->failProvisioning((int) $payment->id, $reason, ambiguous: true);
+        $payment->refresh();
 
-        $this->connectix->addPlanToClient($clientId, (string) $plan['id']);
-
-        $client = $this->connectix->getClientData($clientId) ?? [];
-
-        // Legacy left the local device count stale after a renewal. The panel
-        // is asked for the same plan list the buyer is about to be shown, so
-        // keeping the local column in step only removes a wrong number.
-        if (isset($client['count_of_devices'])) {
-            Client::query()
-                ->whereKey($clientId)
-                ->update(['count_of_devices' => (int) $client['count_of_devices']]);
+        if (! $updated) {
+            return $this->resultAfterLostTransition($payment, $reason);
         }
 
-        return $client;
+        Log::critical('Provisioning stopped for manual review after an ambiguous external write.', [
+            'payment_id' => $payment->id,
+            'client_id' => $payment->client_id,
+            'stage' => $payment->provisioning_stage,
+        ]);
+        $this->notifyReview($payment);
+
+        return ProvisionResult::needsReview($payment, $reason);
+    }
+
+    private function resultAfterLostTransition(Payment $payment, string $reason): ProvisionResult
+    {
+        if ($payment->is_paid->isDecided()) {
+            return ProvisionResult::alreadyDecided($payment);
+        }
+
+        if ($payment->needsProvisioningReview()) {
+            return ProvisionResult::needsReview($payment, (string) $payment->provisioning_error);
+        }
+
+        return ProvisionResult::failed($payment, $reason);
+    }
+
+    private function isDefiniteRejection(\Throwable $exception): bool
+    {
+        if (! $exception instanceof ConnectixApiException) {
+            return false;
+        }
+
+        $status = $exception->statusCode();
+
+        // A configuration/preflight exception has neither an HTTP status nor
+        // a transport cause, which means no write was sent. Transport errors
+        // retain their ConnectionException as the previous exception and are
+        // deliberately treated as ambiguous.
+        if ($status === null) {
+            return $exception->getPrevious() === null;
+        }
+
+        return $status !== null
+            && $status >= 400
+            && $status < 500
+            && ! in_array($status, [408, 409, 425], true);
     }
 
     /**
@@ -241,13 +379,34 @@ class ClientProvisioner
         $this->send((string) $payment->chat_id, $text);
     }
 
+    /** Tell the buyer that an ambiguous Seller API write is paused for review. */
+    private function notifyReview(Payment $payment): void
+    {
+        $text = "⚠️ وضعیت سفارش شما نیازمند بررسی است.\n"
+            ."شماره سفارش: <code>{$payment->order_number}</code>\n\n"
+            .'پاسخ پنل فروشنده پس از ارسال درخواست قطعی نبود؛ برای جلوگیری از ایجاد اکانت یا تمدید تکراری، تلاش خودکار متوقف شده است. '
+            .'پشتیبانی وضعیت را بررسی می‌کند. لطفاً سفارش یا پرداخت را مجدداً ثبت نکنید.';
+
+        $this->send((string) $payment->chat_id, $text);
+
+        $adminText = "⚠️ سفارش <code>{$payment->order_number}</code> نیازمند بررسی دستی است.\n"
+            .'شناسه پرداخت: <code>'.(int) $payment->id."</code>\n"
+            .'شناسه مشتری: <code>'.htmlspecialchars((string) $payment->client_id, ENT_QUOTES, 'UTF-8')."</code>\n"
+            .'مرحله: <code>'.htmlspecialchars((string) $payment->provisioning_stage, ENT_QUOTES, 'UTF-8')."</code>\n"
+            .'برای جلوگیری از ایجاد/تمدید تکراری، درخواست خارجی را دوباره ارسال نکنید.';
+
+        foreach ($this->settings->adminIds() as $adminId) {
+            $this->send((string) $adminId, $adminText, withKeyboard: false);
+        }
+    }
+
     /**
      * Send an HTML message, swallowing a Telegram outage.
      *
      * The account exists by this point, so a failed notification must not turn
      * a completed purchase into a reported failure.
      */
-    private function send(string $chatId, string $text): void
+    private function send(string $chatId, string $text, bool $withKeyboard = true): void
     {
         $keyboard = json_encode([
             'inline_keyboard' => [
@@ -256,11 +415,13 @@ class ClientProvisioner
             ],
         ], JSON_UNESCAPED_UNICODE);
 
+        $options = ['parse_mode' => 'HTML'];
+        if ($withKeyboard) {
+            $options['reply_markup'] = $keyboard;
+        }
+
         try {
-            $this->telegram->sendMessage($chatId, $text, [
-                'parse_mode' => 'HTML',
-                'reply_markup' => $keyboard,
-            ]);
+            $this->telegram->sendMessage($chatId, $text, $options);
         } catch (TelegramApiException $e) {
             Log::warning('Could not deliver the account message to the buyer.', [
                 'chat_id' => $chatId,

@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Payment;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Payment\PaymentService;
+use App\Services\Purchase\ClientProvisioner;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -18,9 +19,9 @@ use Illuminate\View\View;
  * The order list and payment approval.
  *
  * Port of the legacy transactions/transactions.php, whose rows are the
- * `payments` table and whose search uses the same columns. Accepting or
- * rejecting an order writes the same `is_paid` value the Telegram approval
- * flow writes, so the panel and the callback stay consistent.
+ * `payments` table and whose search uses the same columns. Accepting an order
+ * runs the same durable provisioning state machine as Telegram approval;
+ * rejecting is blocked while an external write is in flight or ambiguous.
  *
  * The list is a real paginator. It used to fetch a page of twenty rows and
  * then drop the ones that did not match the status or method filter in PHP,
@@ -33,6 +34,7 @@ class AdminOrderController extends Controller
 {
     public function __construct(
         private readonly PaymentService $payments,
+        private readonly ClientProvisioner $provisioner,
     ) {}
 
     public function index(Request $request): View
@@ -62,15 +64,30 @@ class AdminOrderController extends Controller
             'action' => ['required', Rule::in(['accept', 'reject'])],
         ]);
 
-        $changed = $data['action'] === 'accept'
-            ? $this->payments->markPaid($payment->id)
-            : $this->payments->markRejected($payment->id);
+        if ($data['action'] === 'accept') {
+            $result = $this->provisioner->provision($payment);
 
-        $label = PaymentStatus::from($data['action'] === 'accept' ? '1' : '0')->label();
+            if ($result->isProvisioned()) {
+                return back()->with('success', "سفارش {$payment->order_number} با موفقیت Provision شد.");
+            }
+            if ($result->needsManualReview()) {
+                return back()->with('warning', 'نتیجه درخواست به پنل مبهم است؛ سفارش برای بررسی دستی قفل شد و دوباره ارسال نمی‌شود.');
+            }
+            if ($result->isInProgress()) {
+                return back()->with('info', 'ثبت این سفارش در حال انجام است؛ چند لحظه دیگر وضعیت را بررسی کنید.');
+            }
+            if ($result->isAlreadyDecided()) {
+                return back()->with('error', 'این سفارش از قبل تعیین تکلیف شده است.');
+            }
 
-        if (! $changed) {
-            return back()->with('error', 'این سفارش از قبل تعیین تکلیف شده است.');
+            return back()->with('error', 'Provision انجام نشد؛ سفارش برای تلاش مجدد امن باز مانده است.');
         }
+
+        if (! $payment->canBeDecided() || ! $this->payments->markRejected($payment->id)) {
+            return back()->with('error', 'این سفارش در حال ثبت یا نیازمند بررسی دستی است و قابل رد نیست.');
+        }
+
+        $label = PaymentStatus::Rejected->label();
 
         return back()->with('success', "سفارش {$payment->order_number} {$label} شد.");
     }
