@@ -254,6 +254,38 @@ class AdminFeaturesTest extends TestCase
         $this->assertSame('03:00', DbBackupAdminService::get()['time']);
     }
 
+    public function test_features_permission_does_not_grant_database_backup_permission(): void
+    {
+        $admin = Admin::query()->create([
+            'email' => 'features-only-'.uniqid().'@acme.test',
+            'password' => 'secret-pass',
+            'token' => 'panel-token-a',
+            'chat_id' => '10',
+            'role' => AdminRole::Admin,
+            'permissions' => json_encode(['dashboard', 'features']),
+        ]);
+
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.features.index'))
+            ->assertOk()
+            ->assertDontSee('db_backup_schedule', false)
+            ->assertDontSee('db_backup_send_now', false)
+            ->assertDontSee('ساخت و ارسال بکاپ الان');
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.features.store'), [
+                'form' => 'db_backup_schedule',
+                'bk_enabled' => '1',
+            ])
+            ->assertForbidden();
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.features.store'), ['form' => 'db_backup_send_now'])
+            ->assertForbidden();
+
+        $this->assertDatabaseMissing('panel_settings', ['setting_key' => 'db_backup_enabled', 'setting_value' => '1']);
+    }
+
     public function test_extra_traffic_settings_are_saved_and_shown_with_recent_orders(): void
     {
         $this->postingAs()

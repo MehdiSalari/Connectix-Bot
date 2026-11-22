@@ -12,6 +12,7 @@ use App\Services\Features\ExtraTrafficService;
 use App\Services\Features\PostConfigService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
+use App\Services\Panel\AdminPermissionService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -27,9 +28,17 @@ class AdminFeaturesController extends Controller
     public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew, PostConfigService $postConfig): View
     {
         $actionMsg = null;
+        $canDbBackup = AdminPermissionService::can($request->user('admin'), 'db_backup');
 
         if ($request->isMethod('post')) {
             $form = (string) $request->input('form', '');
+
+            // The page itself is protected by `features`, but the backup
+            // controls are a separate v8 permission and must not inherit that
+            // broader section grant.
+            if (in_array($form, ['db_backup_schedule', 'db_backup_send_now'], true) && ! $canDbBackup) {
+                abort(403);
+            }
 
             try {
                 if ($form === 'brand') {
@@ -191,6 +200,7 @@ class AdminFeaturesController extends Controller
             'welcomeCredit' => WelcomeCreditAdminService::get(),
             'welcomeCreditStats' => WelcomeCreditAdminService::stats(),
             'backup' => DbBackupAdminService::get(),
+            'canDbBackup' => $canDbBackup,
             'extraTraffic' => [
                 'enabled' => $extraTraffic->enabled(),
                 'packs' => $extraTraffic->packs(),

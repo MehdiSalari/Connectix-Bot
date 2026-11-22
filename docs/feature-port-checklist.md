@@ -20,6 +20,8 @@
 >
 > وضعیت P6.9/P6.14/P6.15: `WebAppAuthService` با HMAC/age/future validation، مالکیت `Client` و same-origin + permission برای Admin پیاده شد. ورودی `/app.php` و UI پروفایل `/users/profile.php` با داده‌گیری فقط از APIهای POST امضاشده منتقل شدند؛ شامل لیست اکانت‌ها، جزئیات/حذف، کیف پول/تاریخچه/ایجاد کیف پول و Loyalty. APIهای `/api/client_details.php`، `/api/delete_plan.php`، `/api/profile.php`، `/api/profile_wallet.php` و `/api/loyalty.php` اضافه شدند. Loyalty شامل summary، reward catalog/history/codes، تمام reward kindها، daily claim، voucher validation، FIFO ledger، payment/first/renewal earn hooks و manual/auto-plan lifecycle است؛ redeem/daily با lock ردیف User سریالی شده و pending auto-plan درون تراکنش دوباره بررسی می‌شود. ambiguous provisioning بدون retry/refund freeze می‌شود. Migration `2026_11_23_000003` ستون‌های `delivered_code` و `user_note` را اضافه می‌کند. WebApp/Loyalty/Purchase regression: `77 passed / 311 assertions`; WebApp profile/auth/Loyalty regression: `23 passed / 137 assertions`. SQLite/fake HTTP است؛ MySQL concurrency و Telegram/Seller API واقعی هنوز اثبات نشده‌اند.
 
+> Backup permission: actionهای `db_backup_schedule` و `db_backup_send_now` در `AdminFeaturesController` مجوز مستقل `db_backup` را کنترل می‌کنند؛ داشتن `features` به‌تنهایی برای مشاهده یا اجرای بکاپ کافی نیست. `AdminFeaturesTest`: `10 passed / 73 assertions`. خود DB dump، retention و restore همچنان نیازمند تکمیل‌اند.
+
 ---
 
 ## موج ۱ — زیرساخت مشترک (قبل از بقیه)

@@ -260,6 +260,7 @@
         </div>
     </section>
 
+    @if ($canDbBackup)
     <!-- DB backup -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
         @csrf
@@ -317,5 +318,6 @@
         </button>
         <p class="text-xs text-gray-500 mt-2">فایل بکاپ به‌صورت اسکریپت SQL در پوشهٔ <code>storage/app/backups</code> ذخیره میشود و به گیرندهٔ انتخابشده فرستاده میشود.</p>
     </form>
+    @endif
 </div>
 @endsection
