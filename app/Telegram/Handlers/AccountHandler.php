@@ -7,6 +7,7 @@ namespace App\Telegram\Handlers;
 use App\Models\Client;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Features\AutoRenewService;
 use App\Services\Features\ExtraTrafficService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\PurchaseService;
@@ -45,6 +46,7 @@ class AccountHandler implements UpdateHandler
         private readonly MessageFactory $messages,
         private readonly SubscriptionQrDeliveryService $qrDelivery,
         private readonly ExtraTrafficService $extraTraffic,
+        private readonly AutoRenewService $autoRenew,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -180,6 +182,10 @@ class AccountHandler implements UpdateHandler
             ...($this->extraTraffic->offered($clientId) ? [[[
                 'text' => '📦 | خرید حجم اضافه',
                 'callback_data' => 'xtra_'.$clientId,
+            ]]] : []),
+            ...($this->autoRenew->available() ? [[[
+                'text' => $this->autoRenew->isOn($clientId) ? '🔁 | خاموش‌کردن تمدید خودکار' : '🔁 | فعال‌کردن تمدید خودکار',
+                'callback_data' => 'arnew_'.$clientId,
             ]]] : []),
             [$action],
             [

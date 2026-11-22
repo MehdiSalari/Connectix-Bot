@@ -72,6 +72,7 @@ class CronWiringTest extends TestCase
         $this->assertContains('bundle-sync', $names);
         $this->assertContains('bundle-hot-sync', $names);
         $this->assertContains('extra-traffic-reconcile', $names);
+        $this->assertContains('auto-renew-due', $names);
     }
 
     private function makeDueClient(string $chatId, int $daysFromNow): void

@@ -181,6 +181,7 @@ class AccountMenuTest extends TestCase
         $this->assertSame(
             [
                 '🔳 | نمایش QR کد اتصال|showqr_local-uuid',
+                '🔁 | فعال‌کردن تمدید خودکار|arnew_local-uuid',
                 '📆 | رزرو اشتراک جدید برای این اکانت|renew_acc:acme-user:accounts',
                 '🏡 | خانه|main_menu',
                 '↪️ | بازگشت|accounts',

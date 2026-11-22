@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\PanelSetting;
+use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
 use App\Services\Features\StartEmojiAdminService;
@@ -22,7 +23,7 @@ use Illuminate\View\View;
  */
 class AdminFeaturesController extends Controller
 {
-    public function index(Request $request, ExtraTrafficService $extraTraffic): View
+    public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew): View
     {
         $actionMsg = null;
 
@@ -132,6 +133,13 @@ class AdminFeaturesController extends Controller
                             ? 'سفارش پس از تأیید اپراتور موفق ثبت شد.'
                             : 'سفارش پس از تأیید عدم اعمال روی پنل بازپرداخت شد.',
                     ];
+                } elseif ($form === 'auto_renew') {
+                    $validated = $request->validate([
+                        'autorenew_enabled' => ['nullable', 'boolean'],
+                        'autorenew_lead_hours' => ['required', 'integer', 'min:1', 'max:168'],
+                    ]);
+                    $autoRenew->saveSettings(! empty($validated['autorenew_enabled']), (int) $validated['autorenew_lead_hours']);
+                    $actionMsg = ['type' => 'success', 'text' => 'تنظیمات تمدید خودکار ذخیره شد.'];
                 }
             } catch (ValidationException $e) {
                 $actionMsg = ['type' => 'error', 'text' => 'اطلاعات واردشده معتبر نیست.'];
@@ -157,6 +165,11 @@ class AdminFeaturesController extends Controller
                 'enabled' => $extraTraffic->enabled(),
                 'packs' => $extraTraffic->packs(),
                 ...$extraTraffic->recent(30),
+            ],
+            'autoRenew' => [
+                'enabled' => $autoRenew->available(),
+                'lead_hours' => $autoRenew->leadHours(),
+                ...$autoRenew->stats(),
             ],
         ]);
     }

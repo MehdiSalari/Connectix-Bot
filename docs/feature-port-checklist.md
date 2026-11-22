@@ -11,6 +11,8 @@
 > وضعیت P2.3/P2.4 در مرجع v8: mapping چندپنلی با Commit `ef9b757` ثبت شده است. Bundle bot-purchase، عملیات اصلی lifecycle، لینک اشتراک تجمیعی، setter/rotation آدرس، Admin member add/remove و sync دقیقه‌ای + hot-sync حدود ۲۰ثانیه‌ای در Laravel پیاده شده‌اند. Force-remove عمداً ارائه نشده تا اکانت remote مبهم یتیم نشود. اتصال prompt مالک به Bot و MySQL concurrency باقی است. نتیجهٔ تست HTTP fake به معنی تأیید API زنده نیست.
 >
 > وضعیت P3.3/P3.4 در مرجع v8: Extra Traffic برای اکانت‌های محلی `P{panel}_{remote}` و Bundle `BN{id}` پیاده شد؛ تنظیم حداکثر ۸ بسته، قیمت سمت سرور، Bot callback با ownership check و update-ID idempotency، debit/order/ledger اتمیک، افزایش limit پنل و pooled Bundle cap، refund فقط برای شکست قطعی، و `manual_review` بدون retry/refund برای outcome مبهم یا processing رهاشده (با scheduler بازیابی) پیاده شده‌اند. Migration `2026_11_22_000012` است. آزمون‌های SQLite/fake جایگزین MySQL concurrency و API واقعی نیستند.
+>
+> وضعیت P3.1/P3.2 در مرجع v8: AutoRenew با opt-in هر اکانت، آخرین پلن موفق، قیمت روز با تخفیف نماینده/حراج، lead window، trigger انقضا/اتمام حجم، cooldown، lock، برداشت اتمیک، Payment + ClientProvisioner، refund یک‌باره برای شکست قطعی، و manual_review برای نتیجه مبهم پیاده شد. تنظیمات/وضعیت در Admin Features و دکمه روشن/خاموش در جزئیات اکانت است؛ scheduler هر ۱۰ دقیقه اجرا می‌شود. Migration `2026_11_23_000001` است. SQLite/fake جایگزین MySQL concurrency و API زنده نیست.
 
 ---
 

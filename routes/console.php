@@ -3,6 +3,7 @@
 use App\Console\Commands\PruneCommand;
 use App\Console\Commands\SyncClientsCommand;
 use App\Console\Commands\SyncUserProfilesCommand;
+use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
 use App\Services\Notifications\NotificationBotService;
@@ -109,4 +110,10 @@ Schedule::call(fn () => app(BundleService::class)->syncHotDue(30))
 Schedule::call(fn () => app(ExtraTrafficService::class)->reconcileStaleProcessing())
     ->name('extra-traffic-reconcile')
     ->everyMinute()
+    ->withoutOverlapping();
+
+// Automatic wallet renewal (v8 AutoTick / AutoRenewService, ten-minute cadence).
+Schedule::call(fn () => app(AutoRenewService::class)->runIfDue())
+    ->name('auto-renew-due')
+    ->everyTenMinutes()
     ->withoutOverlapping();

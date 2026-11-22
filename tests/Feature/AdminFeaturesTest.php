@@ -8,6 +8,7 @@ use App\Enums\AdminRole;
 use App\Models\Admin;
 use App\Models\User;
 use App\Models\WelcomeCreditLog;
+use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
 use App\Services\Features\ExtraTrafficService;
 use App\Services\Features\StartEmojiAdminService;
@@ -281,6 +282,33 @@ class AdminFeaturesTest extends TestCase
             ->assertForbidden();
 
         $this->assertSame('1', DB::table('panel_settings')->where('setting_key', 'xtra_on')->value('setting_value'));
+    }
+
+    public function test_auto_renew_settings_are_saved_and_editor_cannot_change_them(): void
+    {
+        $this->postingAs()
+            ->post(route('admin.features.store'), [
+                'form' => 'auto_renew',
+                'autorenew_enabled' => '1',
+                'autorenew_lead_hours' => '36',
+            ])
+            ->assertOk()
+            ->assertSee('تنظیمات تمدید خودکار ذخیره شد.');
+
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'autorenew_on', 'setting_value' => '1']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'autorenew_lead_hours', 'setting_value' => '36']);
+        $this->assertTrue(app(AutoRenewService::class)->available());
+        $this->assertSame(36, app(AutoRenewService::class)->leadHours());
+
+        $this->postingAs(AdminRole::Editor)
+            ->post(route('admin.features.store'), [
+                'form' => 'auto_renew',
+                'autorenew_enabled' => '0',
+                'autorenew_lead_hours' => '48',
+            ])
+            ->assertForbidden();
+
+        $this->assertSame('1', DB::table('panel_settings')->where('setting_key', 'autorenew_on')->value('setting_value'));
     }
 
     // -----------------------------------------------------------------

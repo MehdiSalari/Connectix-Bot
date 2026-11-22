@@ -11,7 +11,7 @@
             </div>
             <div>
                 <h1 class="text-2xl font-black text-gray-800">ویژگیهای ویژه</h1>
-                <p class="text-sm text-gray-500">برند، ایموجی استارت، اعتبار خوشآمدگویی، حجم اضافه و بکاپ دیتابیس</p>
+                <p class="text-sm text-gray-500">برند، ایموجی استارت، اعتبار خوشآمدگویی، تمدید خودکار، حجم اضافه و بکاپ دیتابیس</p>
             </div>
         </div>
         <a href="{{ route('admin.dashboard') }}" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-5 py-3 rounded-xl font-bold transition flex items-center gap-2">
@@ -95,6 +95,41 @@
             <br>تاکنون <b>{{ number_format($welcomeCreditStats['count']) }}</b> کاربر مجموعاً <b>{{ number_format($welcomeCreditStats['total']) }}</b> تومان اعتبار گرفتهاند.
         </div>
         <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره اعتبار خوشآمدگویی</button>
+    </form>
+
+    <!-- Auto renew -->
+    <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        @csrf
+        <input type="hidden" name="form" value="auto_renew">
+        <h2 class="font-black text-lg"><i class="fas fa-sync-alt ml-2 text-amber-500"></i> تمدید خودکار اشتراک</h2>
+        <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+            <input type="checkbox" name="autorenew_enabled" value="1" {{ $autoRenew['enabled'] ? 'checked' : '' }} class="w-5 h-5 rounded">
+            فعال بودن تمدید خودکار برای کاربران
+        </label>
+        <label class="block text-sm font-bold">چند ساعت پیش از انقضا بررسی شود؟
+            <input type="number" name="autorenew_lead_hours" min="1" max="168" value="{{ $autoRenew['lead_hours'] }}" class="mt-1 w-full md:w-64 border border-gray-300 rounded-xl px-3 py-2.5 text-sm font-mono">
+        </label>
+        <p class="text-xs text-gray-500">قیمت هنگام هر تمدید از نو محاسبه می‌شود و تخفیف نماینده/حراج اعمال خواهد شد. موجودی ناکافی باعث برداشت نمی‌شود. نتیجه مبهم عملیات پنل به بررسی دستی منتقل می‌شود و نه retry کور و نه بازپرداخت خودکار دارد.</p>
+        <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره تنظیمات تمدید خودکار</button>
+        <div class="text-sm text-gray-500">اکانت‌های دارای تمدید فعال: <b>{{ number_format($autoRenew['enabled']) }}</b></div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-sm text-right">
+                <thead><tr class="border-b text-gray-500"><th class="p-2">اکانت</th><th class="p-2">کاربر</th><th class="p-2">سفارش جاری</th><th class="p-2">وضعیت</th><th class="p-2">آخرین نتیجه</th></tr></thead>
+                <tbody>
+                @forelse ($autoRenew['rows'] as $rule)
+                    <tr class="border-b border-gray-100">
+                        <td class="p-2 font-mono">{{ $rule->client_id }}</td>
+                        <td class="p-2 font-mono">{{ $rule->chat_id }}</td>
+                        <td class="p-2 font-mono">{{ $rule->current_payment_id ? '#'.$rule->current_payment_id : '—' }}</td>
+                        <td class="p-2">{{ $rule->state === 'manual_review' ? 'بررسی دستی' : ($rule->enabled ? 'فعال' : 'خاموش') }}</td>
+                        <td class="p-2 max-w-sm break-words">{{ $rule->last_result }}</td>
+                    </tr>
+                @empty
+                    <tr><td colspan="5" class="p-4 text-center text-gray-400">هنوز تمدید خودکاری ثبت نشده است.</td></tr>
+                @endforelse
+                </tbody>
+            </table>
+        </div>
     </form>
 
     <!-- Extra traffic -->
