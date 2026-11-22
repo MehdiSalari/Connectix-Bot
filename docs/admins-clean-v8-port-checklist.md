@@ -113,12 +113,12 @@
 - [ ] **P6.6** Backup فایل‌ها: Legacy `FilesBackupService` فایل‌ها/config/assets را با allowlist بسته‌بندی می‌کند؛ Laravel معادل ندارد.
 - [ ] **P6.7** Restore دیتابیس/فایل‌ها: Legacy `DbRestoreService` تحلیل SQL، snapshot قبل از restore و rollback امن دارد؛ Laravel restore/preview/rollback/route/test ندارد.
 - [ ] **P6.8** FloodGuard: Legacy `FloodGuard` rate/flood control ورودی و عملیات را پیاده می‌کند؛ middleware/service متناظر در Laravel پیدا نشد؛ rate limit فعلی Login/Webhook جایگزین کامل نیست.
-- [ ] **P6.9** WebApp Auth: Legacy `WebAppAuth` HMAC Telegram `initData`، انقضا، same-origin، admin permission و مالکیت Client را بررسی می‌کند؛ Laravel فقط URL/theme WebApp را می‌سازد و auth endpoint/validator ندارد.
+- [~] **P6.9** `Telegram/WebAppAuthService` اعتبارسنجی HMAC `initData`، حداکثر عمر ۲۴ ساعت، رد تاریخ آینده، permission ادمین و same-origin را پیاده می‌کند؛ مالکیت Client هم از `chat_id` یا `users.chat_id` بررسی می‌شود. تست `WebAppAuthTest` (۸ تست) سبز است؛ UI کامل WebApp و endpoint loyalty هنوز باقی است.
 - [~] **P6.10** PostConfig settings/renderer و callerهای خرید، تمدید، تست رایگان و Gift پیاده شد؛ تست‌های HTTP fake شامل context gating، placeholder، button style fallback، HTML fallback و عدم retry در transport failure هستند. پوشش همه callerهای v8 و تست live Telegram باقی است.
 - [ ] **P6.11** بررسی Setup/Upgrade: Backup قبل از تغییر، حفظ مقدارهای خالی، Migration idempotent و قفل نصب.
 - [ ] **P6.12** تست مجوزها، SSRF/Path Traversal, CSRF, XSS, IDOR, archive traversal, restore failure و rate limits.
 - [ ] **P6.13** AutoTick: Legacy `AutoTick` کارهای due را در مسیرهای bot/panel اجرا می‌کند؛ Laravel معادل trigger/worker ندارد.
-- [ ] **P6.14** APIهای WebApp: `api/client_details.php`، `api/delete_plan.php` و `api/loyalty.php` با `WebAppAuth` و کنترل مالکیت محافظت می‌شوند؛ Laravel باید endpointهای معادل را فقط پس از اعتبارسنجی HMAC/age/Origin و ownership عرضه کند.
+- [~] **P6.14** endpointهای سازگار `/api/client_details.php` و `/api/delete_plan.php` اضافه شدند. جزئیات زنده فقط پس از HMAC/ownership ارائه می‌شود و در خطای provider فقط snapshot محلی همان مالک برمی‌گردد؛ حذف ابتدا روی remote انجام می‌شود و در شکست، رکورد محلی حفظ می‌شود. دسترسی Admin فقط با permission `users` و same-origin مجاز است. `/api/loyalty.php` و UI کامل WebApp هنوز پیاده نشده‌اند.
 - [ ] **P6.15** تخصیص/ورود ایموجی: `EmojiAssignService`، `EmojiPackImportService` و `emojis/api.php` علاوه بر CRUD، مسیر begin/poll/cancel/preview/apply/clear و دریافت پک از Telegram دارند؛ CRUD و import-pack لاراول معادل کامل این workflow نیست.
 - [ ] **P6.16** پیوست تیکت: عکس/ویس/فایل از Bot و پنل، ذخیره امن و stream با احراز دسترسی از `tickets/attachment.php`؛ تست MIME، سقف حجم، ownership و عدم افشای Bot token لازم است.
 - [~] **P6.17** PostConfig و GlassButtons برای پیام پس از provision پیاده شدند؛ TicketButtonService و تزریق دکمه به Ticket/ChannelPost/Guide/Broadcast و parity کامل GlassButtons هنوز ناقص است.

@@ -17,6 +17,8 @@
 > وضعیت P3.5–P3.8: Gift Card با خرید کیف پولی اتمیک از Seller catalog (مطابق v8؛ بدون local-panel plans و بدون Free/custom/manual)، کد امن/expiry/پیام، deep link، claim یک‌باره، rate limit، provisioning، admin campaign/list/filter/cancel/refund و ledgerهای `GIFT`/`GIFT_REFUND` منتقل شد. Migration `2026_11_23_000002` است. POST مبهم یا claim stale به `manual_review` می‌رود؛ بدون retry و بدون refund خودکار. اپراتور می‌تواند پس از بررسی remote، complete/release/refund را بدون ارسال POST جدید ثبت کند. تست‌های focused Gift/PostConfig در 2026-11-23: `151 passed / 591 assertions`؛ MySQL concurrency و Seller API واقعی هنوز نیازمند acceptance هستند.
 >
 > وضعیت P5.5/P6.10/P6.17: PostConfig/GlassButtons برای پیام پس از خرید، تمدید، تست رایگان و Gift با placeholderهای escaped `{name}`/`{username}`، HTML، URL allowlist سازگار با v8، colored inline buttons، custom emoji و fallback بعد از rejection قطعی Telegram اضافه شدند. تنظیمات و ارسال نمونه در Admin Features است؛ ارسال با transport ambiguity تکرار نمی‌شود. TicketButton injection در ChannelPost/Guide/Ticket/Broadcast و parity تمام callerهای v8 باقی است.
+>
+> وضعیت P6.9/P6.14: `WebAppAuthService` با HMAC/age/future validation، مالکیت `Client` و same-origin + permission برای Admin پیاده شد. APIهای سازگار `/api/client_details.php` و `/api/delete_plan.php` اضافه شدند؛ حذف remote-first است و در شکست provider رکورد محلی حذف نمی‌شود. `WebAppAuthTest`: 8 passed / 32 assertions. `/api/loyalty.php` و UI کامل WebApp هنوز gap هستند.
 
 ---
 

@@ -39,6 +39,10 @@ return Application::configure(basePath: dirname(__DIR__))
             // /pay/gateway/callback) is server-to-server and authenticates
             // with the secret order token, so a CSRF token cannot exist.
             'pay/gateway/*',
+            // Telegram WebApp endpoints authenticate end users with signed
+            // initData; admin-session fallback is protected by strict same-origin.
+            'api/client_details.php',
+            'api/delete_plan.php',
         ]);
 
         /*

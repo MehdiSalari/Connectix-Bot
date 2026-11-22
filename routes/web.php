@@ -35,6 +35,7 @@ use App\Http\Controllers\Admin\AdminTicketController;
 use App\Http\Controllers\Admin\AdminUserController;
 use App\Http\Controllers\Admin\AdminWalletTransactionController;
 use App\Http\Controllers\Admin\AdminWinbackController;
+use App\Http\Controllers\Api\WebAppApiController;
 use App\Http\Controllers\Bank\BankSmsController;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Http\Controllers\Setup\SetupWizardController;
@@ -46,6 +47,16 @@ Route::get('/', function () {
     // If you whant to have a welcome page, add it here
     return redirect()->route('admin.dashboard');
 });
+
+// Legacy-compatible Telegram WebApp APIs. End-user identity is proven by
+// Telegram initData; admin-session access additionally requires users permission
+// and a same-origin request inside WebAppAuthService.
+Route::post('/api/client_details.php', [WebAppApiController::class, 'clientDetails'])
+    ->middleware('throttle:60,1')
+    ->name('api.webapp.client-details');
+Route::post('/api/delete_plan.php', [WebAppApiController::class, 'deletePlan'])
+    ->middleware('throttle:10,1')
+    ->name('api.webapp.delete-plan');
 
 Route::get('/bundle-subscription/{key}', fn (string $key) => app(BundleService::class)->subscriptionResponse($key))
     ->where('key', '[A-Za-z0-9_-]{4,64}')
