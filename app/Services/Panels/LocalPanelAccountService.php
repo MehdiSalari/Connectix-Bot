@@ -13,7 +13,12 @@ use Carbon\Carbon;
 /** Connectix-shaped account adapter for single-panel local plans and clients. */
 class LocalPanelAccountService
 {
-    public function __construct(private readonly PanelNodeService $panels) {}
+    private readonly PlanPanelService $planPanels;
+
+    public function __construct(private readonly PanelNodeService $panels, ?PlanPanelService $planPanels = null)
+    {
+        $this->planPanels = $planPanels ?? new PlanPanelService($panels);
+    }
 
     /** @return array<int, array<string, mixed>> */
     public function sellablePlans(): array
@@ -22,6 +27,12 @@ class LocalPanelAccountService
 
         foreach ($this->panels->listPlans() as $plan) {
             if (! $plan['is_active'] || ! $plan['panel_active']) {
+                continue;
+            }
+
+            // Fail closed until the multi-panel Bundle orchestrator is wired:
+            // never sell a mapped bundle as a single-panel account.
+            if ($this->planPanels->isBundlePlan((int) $plan['id'])) {
                 continue;
             }
 
@@ -53,6 +64,9 @@ class LocalPanelAccountService
 
         if ($plan === null || ! $plan->is_active) {
             throw new PanelDriverException('پلن محلی پیدا نشد یا غیرفعال است.', 404);
+        }
+        if ($this->planPanels->isBundlePlan((int) $plan->id)) {
+            throw new PanelDriverException('این پلن چندپنلی است و تا فعال‌شدن BundleService نباید به‌صورت تک‌پنلی ساخته شود.', 409);
         }
 
         $panel = Panel::query()->find((int) $plan->panel_id);
@@ -95,7 +109,7 @@ class LocalPanelAccountService
         $parsed = $this->parseClientId($clientId);
         $plan = $this->resolvePlan($planId);
 
-        if ($parsed === null || $plan === null || ! $plan->is_active) {
+        if ($parsed === null || $plan === null || ! $plan->is_active || $this->planPanels->isBundlePlan((int) $plan->id)) {
             throw new PanelDriverException('شناسهٔ اکانت یا پلن محلی معتبر نیست.', 404);
         }
         if ((int) $plan->panel_id !== $parsed[0]) {

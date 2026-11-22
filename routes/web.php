@@ -510,6 +510,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('panels/plan/delete', [AdminPanelNodeController::class, 'deletePlan'])
             ->middleware('admin.role:admin')
             ->name('panels.plan.delete');
+        Route::post('panels/plan/panels', [AdminPanelNodeController::class, 'savePlanPanels'])
+            ->middleware('admin.role:admin')
+            ->name('panels.plan.panels');
 
         // Connectix seller accounts are stored in panels with type=connectix;
         // this dedicated admin-only surface never exposes VPN panel records.

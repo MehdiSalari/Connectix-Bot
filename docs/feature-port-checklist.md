@@ -8,6 +8,8 @@
 >
 > وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در آخرین اجرای 2026-11-22 پس از اصلاح seller pinning با `900 passed / 3838 assertions` سبز شد. تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند. جزئیات انتقال Custom Plan v8 در دو سند مرجع مستقل ثبت شده و فعلاً `partial` است: مسیر Connectix پویا/امن پیاده شده، اما driver ساخت اکانت روی پنل‌های محلی هنوز وجود ندارد و آن مسیر به تحویل دستی می‌رود.
 
+> وضعیت P2.3 در مرجع v8: mapping چندپنلی پلن، ترتیب و label پنل‌ها و guard حذف پنل در Laravel پیاده شده‌اند. پلن‌های mapشده تا تکمیل orchestrator چندپنلی از catalogue مشتری مخفی و create/renew تک‌پنلی آن‌ها fail-closed است. Bundle lifecycle، تجمیع subscription و reconciliation هنوز در حال انتقال‌اند؛ هیچ ادعای parity برای این بخش وجود ندارد.
+
 ---
 
 ## موج ۱ — زیرساخت مشترک (قبل از بقیه)

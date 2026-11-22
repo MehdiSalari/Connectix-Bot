@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\Panels\PanelNodeService;
+use App\Services\Panels\PlanPanelService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -25,6 +26,7 @@ class AdminPanelNodeController extends Controller
 {
     public function __construct(
         private readonly PanelNodeService $panels,
+        private readonly PlanPanelService $planPanels,
     ) {}
 
     public function index(Request $request): View
@@ -57,6 +59,8 @@ class AdminPanelNodeController extends Controller
             'plans' => $this->panels->listPlans(),
             'editPanel' => $editPanelId > 0 ? $flatten($this->panels->getPanel($editPanelId) ?? []) : null,
             'editPlan' => $editPlanId > 0 ? $this->panels->getPlan($editPlanId) : null,
+            'planPanelRows' => $editPlanId > 0 ? $this->planPanels->rows($editPlanId) : [],
+            'planMembers' => $editPlanId > 0 ? $this->planPanels->members($editPlanId) : [],
             'planPanelId' => $planPanelId,
             // The Connectix-style title («(2x) 50GB-30D Gold») for the plan rows.
             'planTitle' => fn (array $plan): string => $this->panels->planTitle($plan),
@@ -163,5 +167,29 @@ class AdminPanelNodeController extends Controller
         $this->panels->deletePlan((int) $validated['id']);
 
         return back()->with('success', 'پلن حذف شد. (اکانت‌های قبلاً فروخته‌شده دست‌نخورده می‌مانند.)');
+    }
+
+    public function savePlanPanels(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'plan_id' => ['required', 'integer', 'min:1'],
+            'extra_panel_ids' => ['sometimes', 'array'],
+            'extra_panel_ids.*' => ['integer', 'min:1'],
+            'labels' => ['sometimes', 'array'],
+            'labels.*' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        $error = $this->planPanels->save(
+            (int) $validated['plan_id'],
+            array_values($validated['extra_panel_ids'] ?? []),
+            $validated['labels'] ?? [],
+        );
+
+        if ($error !== null) {
+            return back()->withInput()->with('error', $error);
+        }
+
+        return redirect()->route('admin.panels.index', ['edit_plan' => $validated['plan_id']])
+            ->with('success', 'پنل‌های عضو پلن ذخیره شدند.');
     }
 }

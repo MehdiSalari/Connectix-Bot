@@ -306,6 +306,44 @@
                         <button type="submit" class="btn btn-primary">ذخیره پلن</button>
                         <a href="{{ route('admin.panels.index') }}" class="btn btn-secondary ms-2">انصراف</a>
                     </form>
+
+                    <div class="card-sep"></div>
+                    <div class="plan-form">
+                        <h4>سرویس چندپنلی (اختیاری)</h4>
+                        <p class="form-hint">این بخش فعلاً فقط نگاشت و ترتیب پنل‌ها و نام آن‌ها در اشتراک را ذخیره می‌کند. تا تکمیل BundleService، پلن چندپنلی از فهرست فروش مشتری پنهان است و ساخت/تمدید آن فعال نیست.</p>
+                        <form method="POST" action="{{ route('admin.panels.plan.panels') }}">
+                            @csrf
+                            <input type="hidden" name="plan_id" value="{{ $editPlan['id'] }}">
+                            @php
+                                $primaryPanel = collect($panels)->firstWhere('id', $editPlan['panel_id']);
+                            @endphp
+                            <div class="form-row">
+                                <div class="form-group col-6">
+                                    <label>پنل اصلی: {{ $primaryPanel['name'] ?? ('#'.$editPlan['panel_id']) }}</label>
+                                    <input type="text" name="labels[{{ $editPlan['panel_id'] }}]" class="form-input" maxlength="100"
+                                           value="{{ $planPanelRows[$editPlan['panel_id']] ?? '' }}" placeholder="نام در ساب (خالی = نام پنل)">
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                @foreach ($panels as $panel)
+                                    @if ((int) $panel['id'] !== (int) $editPlan['panel_id'])
+                                        <div class="form-group col-6">
+                                            <label class="flex items-center gap-2">
+                                                <input type="checkbox" name="extra_panel_ids[]" value="{{ $panel['id'] }}"
+                                                       {{ isset($planPanelRows[$panel['id']]) ? 'checked' : '' }}
+                                                       {{ $panel['is_active'] ? '' : 'disabled' }}>
+                                                {{ $panel['name'] }} ({{ $types[$panel['type']] ?? $panel['type'] }})
+                                                {{ $panel['is_active'] ? '' : '— غیرفعال' }}
+                                            </label>
+                                            <input type="text" name="labels[{{ $panel['id'] }}]" class="form-input" maxlength="100"
+                                                   value="{{ $planPanelRows[$panel['id']] ?? '' }}" placeholder="نام در ساب (خالی = نام پنل)">
+                                        </div>
+                                    @endif
+                                @endforeach
+                            </div>
+                            <button type="submit" class="btn btn-primary">ذخیره پنل‌های عضو</button>
+                        </form>
+                    </div>
                 </div>
             @else
                 <div class="table-responsive">

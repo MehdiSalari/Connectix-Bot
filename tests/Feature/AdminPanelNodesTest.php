@@ -97,6 +97,48 @@ class AdminPanelNodesTest extends TestCase
         $response->assertViewHas('groups');
     }
 
+    public function test_admin_can_configure_ordered_extra_panels_for_a_local_plan(): void
+    {
+        $this->actingAsAdmin();
+        $primary = Panel::query()->create([
+            'name' => 'Primary', 'type' => 'marzban', 'base_url' => 'https://primary.example',
+            'username' => 'admin', 'secret' => Crypt::encryptString('secret'), 'is_active' => true,
+        ]);
+        $extra = Panel::query()->create([
+            'name' => 'Extra', 'type' => 'xui', 'base_url' => 'https://extra.example',
+            'username' => 'admin', 'secret' => Crypt::encryptString('secret'),
+            'extra' => ['inbound_id' => '1'], 'is_active' => true,
+        ]);
+        $plan = LocalPlan::query()->create([
+            'name' => 'Bundle Gold', 'price' => 150000, 'days' => 30, 'traffic_gb' => 20,
+            'devices' => 2, 'panel_id' => $primary->id, 'group_name' => 'default', 'is_active' => true,
+        ]);
+
+        $this->get(route('admin.panels.index', ['edit_plan' => $plan->id]))
+            ->assertOk()
+            ->assertSee('سرویس چندپنلی (اختیاری)')
+            ->assertSee(route('admin.panels.plan.panels'));
+
+        $this->post(route('admin.panels.plan.panels'), [
+            'plan_id' => $plan->id,
+            'extra_panel_ids' => [$extra->id],
+            'labels' => [$primary->id => 'Primary node', $extra->id => 'Backup node'],
+        ])->assertRedirect(route('admin.panels.index', ['edit_plan' => $plan->id]));
+
+        $this->assertDatabaseHas('plan_panels', [
+            'plan_id' => $plan->id,
+            'panel_id' => $primary->id,
+            'label' => 'Primary node',
+            'sort_order' => 0,
+        ]);
+        $this->assertDatabaseHas('plan_panels', [
+            'plan_id' => $plan->id,
+            'panel_id' => $extra->id,
+            'label' => 'Backup node',
+            'sort_order' => 1,
+        ]);
+    }
+
     /** @test */
     public function test_editor_can_see_index_but_not_mutate(): void
     {
@@ -114,6 +156,7 @@ class AdminPanelNodesTest extends TestCase
             'panel_id' => 1, 'group_name' => 'default',
         ])->assertForbidden();
         $this->post(route('admin.panels.plan.delete'), ['id' => 1])->assertForbidden();
+        $this->post(route('admin.panels.plan.panels'), ['plan_id' => 1, 'extra_panel_ids' => [2]])->assertForbidden();
     }
 
     /** @test */

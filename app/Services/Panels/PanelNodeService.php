@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Services\Panels;
 
+use App\Models\Bundle;
+use App\Models\BundleMember;
 use App\Models\Client;
 use App\Models\LocalPlan;
 use App\Models\Panel;
+use App\Models\PlanPanel;
 use App\Services\Panels\Drivers\HiddifyDriver;
 use App\Services\Panels\Drivers\MarzbanDriver;
 use App\Services\Panels\Drivers\PanelDriverInterface;
@@ -15,6 +18,7 @@ use App\Services\Panels\Drivers\PasarGuardDriver;
 use App\Services\Panels\Drivers\RemnawaveDriver;
 use App\Services\Panels\Drivers\XuiDriver;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Multi-panel support: Marzban, 3x-ui, Remnawave and Hiddify next to
@@ -205,6 +209,18 @@ class PanelNodeService
 
         if (LocalPlan::query()->where('panel_id', $id)->exists()) {
             return ['ok' => false, 'msg' => 'ابتدا پلن‌های متصل به این پنل را حذف کنید.'];
+        }
+
+        if (Schema::hasTable('plan_panels') && PlanPanel::query()->where('panel_id', $id)->exists()) {
+            return ['ok' => false, 'msg' => 'این پنل عضو پلن چندپنلی است؛ ابتدا نگاشت پنل‌های آن پلن را اصلاح کنید.'];
+        }
+
+        if (Schema::hasTable('bundle_members') && BundleMember::query()->where('panel_id', $id)->exists()) {
+            return ['ok' => false, 'msg' => 'این پنل عضو سرویس چندپنلی فروخته‌شده است؛ ابتدا سرویس‌های وابسته را حذف یا منتقل کنید.'];
+        }
+
+        if (Schema::hasTable('bundles') && Bundle::query()->where('primary_panel_id', $id)->exists()) {
+            return ['ok' => false, 'msg' => 'این پنل پنل اصلی سرویس چندپنلی فروخته‌شده است؛ ابتدا سرویس‌های وابسته را حذف کنید.'];
         }
 
         // Sold/attached services use P{panelId}_{remoteId}. Deleting their
@@ -402,6 +418,10 @@ class PanelNodeService
      */
     public function deletePlan(int $id): void
     {
+        if (Schema::hasTable('plan_panels')) {
+            PlanPanel::query()->where('plan_id', $id)->delete();
+        }
+
         LocalPlan::query()
             ->where('id', $id)
             ->whereIn('panel_id', Panel::query()->select('id')->whereIn('type', array_keys(self::TYPES)))
