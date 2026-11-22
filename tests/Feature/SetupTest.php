@@ -499,6 +499,7 @@ class SetupTest extends TestCase
         $this->assertTrue(password_verify('a-strong-password', $admin->password));
         $this->assertSame('123456789', $admin->chat_id);
         $this->assertSame(AdminRole::Admin, $admin->role);
+        $this->assertTrue((bool) $admin->is_primary);
         $this->assertSame(['123456789'], config('connectix_bot.admin_ids'));
     }
 
@@ -525,6 +526,7 @@ class SetupTest extends TestCase
 
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
         $this->assertAuthenticatedAs($admin, 'admin');
+        $this->assertTrue((bool) $admin->is_primary);
 
         $this->get('/setup/bot-config')->assertOk();
         $this->get('/setup/import')->assertOk();

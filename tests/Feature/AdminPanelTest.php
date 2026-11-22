@@ -62,6 +62,7 @@ class AdminPanelTest extends TestCase
             'token' => 'panel-token-a',
             'chat_id' => '10',
             'role' => $role,
+            'permissions' => $role === AdminRole::Editor ? json_encode(['dashboard', 'users', 'orders', 'wallet', 'sms']) : null,
         ]);
     }
 
@@ -245,6 +246,7 @@ class AdminPanelTest extends TestCase
             ->assertSessionHas('error');
 
         $this->assertDatabaseHas('wallets', ['chat_id' => $user->chat_id, 'balance' => '1000']);
+        $this->assertDatabaseMissing('wallet_transactions', ['chat_id' => $user->chat_id]);
     }
 
     // -----------------------------------------------------------------

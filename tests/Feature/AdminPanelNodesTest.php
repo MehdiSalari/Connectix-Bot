@@ -6,8 +6,10 @@ namespace Tests\Feature;
 
 use App\Enums\AdminRole;
 use App\Models\Admin;
+use App\Models\Client;
 use App\Models\LocalPlan;
 use App\Models\Panel;
+use App\Models\User;
 use App\Services\Panels\PanelNodeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
@@ -61,6 +63,7 @@ class AdminPanelNodesTest extends TestCase
             'token' => 'panel-token-a',
             'chat_id' => '10',
             'role' => $role,
+            'permissions' => $role === AdminRole::Editor ? json_encode(['dashboard', 'panels']) : null,
         ]);
     }
 
@@ -191,6 +194,39 @@ class AdminPanelNodesTest extends TestCase
     }
 
     /** @test */
+    public function test_delete_panel_refuses_when_sold_or_attached_clients_exist(): void
+    {
+        $this->actingAsAdmin();
+        $panel = Panel::query()->create([
+            'name' => 'Has Clients',
+            'type' => 'marzban',
+            'base_url' => 'https://hc.example.com',
+            'username' => 'admin',
+            'secret' => Crypt::encryptString('s'),
+            'is_active' => true,
+        ]);
+        $user = User::query()->create([
+            'chat_id' => '778899',
+            'name' => 'Buyer',
+        ]);
+        Client::query()->create([
+            'id' => 'P'.$panel->id.'_remote-client',
+            'username' => 'remote-client',
+            'password' => '',
+            'chat_id' => (string) $user->chat_id,
+            'user_id' => $user->id,
+            'count_of_devices' => 1,
+            'created_at' => now(),
+        ]);
+
+        $this->post(route('admin.panels.delete'), ['id' => $panel->id])
+            ->assertRedirect()
+            ->assertSessionHas('error');
+
+        $this->assertNotNull(Panel::query()->find($panel->id));
+    }
+
+    /** @test */
     public function test_delete_panel_succeeds_when_no_plans(): void
     {
         $this->actingAsAdmin();
@@ -265,6 +301,88 @@ class AdminPanelNodesTest extends TestCase
 
         $this->assertFalse($result['ok']);
         $this->assertStringContainsString('ناموفق', $result['msg']);
+    }
+
+    /** @test */
+    public function test_panel_pasarguard_password_auth_and_group_discovery(): void
+    {
+        $panel = Panel::query()->create([
+            'name' => 'PasarGuard Password',
+            'type' => 'pasarguard',
+            'base_url' => 'https://pasar.example.com',
+            'username' => 'operator',
+            'secret' => Crypt::encryptString('password123'),
+            'is_active' => true,
+        ]);
+
+        Http::fake([
+            'pasar.example.com/api/admin/token' => Http::response(['access_token' => 'pg-test-token'], 200),
+            'pasar.example.com/api/admin' => Http::response(['username' => 'operator'], 200),
+            'pasar.example.com/api/groups/simple' => Http::response(['groups' => [
+                ['id' => 1, 'name' => 'Default', 'is_disabled' => false],
+                ['id' => 2, 'name' => 'Disabled', 'is_disabled' => true],
+            ]], 200),
+        ]);
+
+        $result = app(PanelNodeService::class)->testPanel($panel->id);
+
+        $this->assertTrue($result['ok']);
+        $this->assertStringContainsString('1 گروه', $result['msg']);
+        Http::assertSent(fn ($request): bool => $request->url() === 'https://pasar.example.com/api/admin'
+            && $request->hasHeader('Authorization', 'Bearer pg-test-token')
+        );
+    }
+
+    /** @test */
+    public function test_panel_pasarguard_api_key_auth_falls_back_when_admin_endpoint_is_forbidden(): void
+    {
+        $panel = Panel::query()->create([
+            'name' => 'PasarGuard API Key',
+            'type' => 'pasarguard',
+            'base_url' => 'https://pasar-key.example.com',
+            'username' => '',
+            'secret' => Crypt::encryptString('pg_key_test'),
+            'is_active' => true,
+        ]);
+
+        Http::fake([
+            'pasar-key.example.com/api/admin' => Http::response([], 403),
+            'pasar-key.example.com/api/users*' => Http::response(['users' => []], 200),
+            'pasar-key.example.com/api/groups/simple' => Http::response(['groups' => [
+                ['id' => 7, 'name' => 'Sales', 'is_disabled' => false],
+            ]], 200),
+        ]);
+
+        $result = app(PanelNodeService::class)->testPanel($panel->id);
+
+        $this->assertTrue($result['ok']);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/api/admin')
+            && $request->hasHeader('X-Api-Key', 'pg_key_test')
+        );
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/api/users')
+            && $request->hasHeader('X-Api-Key', 'pg_key_test')
+        );
+    }
+
+    /** @test */
+    public function test_pasarguard_group_ids_are_saved_as_panel_configuration(): void
+    {
+        $this->actingAsAdmin();
+
+        $this->post(route('admin.panels.save'), [
+            'name' => 'PasarGuard Groups',
+            'type' => 'pasarguard',
+            'base_url' => 'https://groups.example.com',
+            'username' => '',
+            'secret' => 'pg_key_groups',
+            'group_ids' => '1, 2 3',
+            'is_active' => true,
+        ])->assertRedirect();
+
+        $panel = Panel::query()->where('name', 'PasarGuard Groups')->firstOrFail();
+
+        $this->assertSame('1, 2 3', $panel->extra['group_ids']);
+        $this->assertSame('pg_key_groups', Crypt::decryptString($panel->secret));
     }
 
     /** @test */

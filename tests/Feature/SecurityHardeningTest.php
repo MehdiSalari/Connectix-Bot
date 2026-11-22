@@ -197,11 +197,11 @@ class SecurityHardeningTest extends TestCase
             ->assertStatus(400);
     }
 
-    public function test_an_unset_secret_keeps_the_legacy_gateway_working(): void
+    public function test_an_unset_secret_fails_closed(): void
     {
         config(['connectix_bot.bank.secret' => '']);
 
         $this->postJson('/bank/sms', [])
-            ->assertStatus(400);
+            ->assertStatus(503);
     }
 }

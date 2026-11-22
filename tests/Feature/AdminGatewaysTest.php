@@ -31,15 +31,16 @@ class AdminGatewaysTest extends TestCase
         Http::preventStrayRequests();
     }
 
-    private function makeAdmin(AdminRole $role = AdminRole::Admin): Admin
+    private function makeAdmin(AdminRole $role = AdminRole::Admin, array $overrides = []): Admin
     {
-        return Admin::query()->create([
+        return Admin::query()->create(array_merge([
             'email' => $role->value.'-'.uniqid().'@acme.test',
             'password' => 'secret-pass',
             'token' => 'panel-token-a',
             'chat_id' => '10',
             'role' => $role,
-        ]);
+            'is_primary' => $role === AdminRole::Admin,
+        ], $overrides));
     }
 
     public function test_the_page_lists_the_supported_gateways_after_seeding(): void
@@ -50,10 +51,12 @@ class AdminGatewaysTest extends TestCase
             ->assertSee('درگاه‌های پرداخت')
             ->assertSee('زرین‌پال')
             ->assertSee('نکست‌پی')
-            ->assertSee('NOWPayments');
+            ->assertSee('NOWPayments')
+            ->assertSee('تترامینیتور')
+            ->assertSee('تتراپی');
 
-        // The three driver rows were seeded inactive.
-        foreach (['zarinpal', 'nextpay', 'nowpayments'] as $name) {
+        // The supported driver rows are seeded inactive.
+        foreach (['zarinpal', 'nextpay', 'nowpayments', 'tetraminator', 'tetrapay'] as $name) {
             $this->assertDatabaseHas('payment_gateways', ['gateway_name' => $name, 'is_active' => '0']);
         }
     }
@@ -149,6 +152,49 @@ class AdminGatewaysTest extends TestCase
         $this->assertSame(98000, (int) (json_decode((string) $row->config_json, true)['usd_rate_toman'] ?? 0));
     }
 
+    public function test_tetrapay_settings_are_saved_without_exposing_the_webhook_secret(): void
+    {
+        $admin = $this->makeAdmin();
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.update'), [
+                'gateway_name' => 'tetrapay',
+                'api_key' => 'tetrapay-live-key',
+                'tetrapay_mode' => 'bot',
+                'tetrapay_webhook_secret' => 'private-webhook-secret',
+                'tetrapay_send_phone' => '1',
+                'min_amount' => 10000,
+                'is_active' => '1',
+            ])
+            ->assertRedirect(route('admin.gateways.index'))
+            ->assertSessionHas('success');
+
+        $row = PaymentGateway::query()->where('gateway_name', 'tetrapay')->firstOrFail();
+        $config = json_decode((string) $row->config_json, true);
+
+        $this->assertTrue((bool) $row->is_active);
+        $this->assertSame('bot', $config['mode']);
+        $this->assertSame('private-webhook-secret', $config['webhook_secret']);
+        $this->assertSame('1', $config['send_phone']);
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertOk()
+            ->assertDontSee('private-webhook-secret');
+    }
+
+    public function test_tetraminator_cannot_be_activated_without_its_api_key(): void
+    {
+        $this->actingAs($this->makeAdmin(), 'admin')
+            ->post(route('admin.gateways.update'), [
+                'gateway_name' => 'tetraminator',
+                'is_active' => '1',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasErrors(['api_key']);
+
+        $this->assertDatabaseHas('payment_gateways', ['gateway_name' => 'tetraminator', 'is_active' => '0']);
+    }
+
     public function test_the_inline_toggle_flips_the_active_flag(): void
     {
         $this->actingAs($this->makeAdmin(), 'admin')
@@ -171,13 +217,16 @@ class AdminGatewaysTest extends TestCase
         $this->assertDatabaseHas('payment_gateways', ['gateway_name' => 'zarinpal', 'is_active' => '0']);
     }
 
-    public function test_an_editor_can_read_but_not_mutate(): void
+    public function test_only_the_primary_admin_can_read_or_change_gateways(): void
     {
-        $this->actingAs($this->makeAdmin(AdminRole::Editor), 'admin')
-            ->get(route('admin.gateways.index'))
-            ->assertOk();
+        $admin = $this->makeAdmin(AdminRole::Admin, ['is_primary' => false]);
+        $admin->update(['permissions' => json_encode(['dashboard', 'gateways'])]);
 
-        $this->actingAs($this->makeAdmin(AdminRole::Editor), 'admin')
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertForbidden();
+
+        $this->actingAs($admin->fresh(), 'admin')
             ->post(route('admin.gateways.update'), [
                 'gateway_name' => 'zarinpal',
                 'merchant_id' => 'x',
@@ -185,10 +234,46 @@ class AdminGatewaysTest extends TestCase
             ])
             ->assertForbidden();
 
-        $this->actingAs($this->makeAdmin(AdminRole::Editor), 'admin')
-            ->post(route('admin.gateways.toggle'), ['gateway_name' => 'zarinpal', 'active' => '1'])
-            ->assertForbidden();
+        $primary = $this->makeAdmin(AdminRole::Admin, ['is_primary' => true]);
+        $this->actingAs($primary, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertOk();
 
         $this->assertSame(0, PaymentGateway::query()->where('is_active', true)->count());
+    }
+
+    public function test_gateway_route_requires_an_explicit_section_grant(): void
+    {
+        $admin = $this->makeAdmin(AdminRole::Admin, ['is_primary' => false]);
+        $admin->update(['permissions' => json_encode(['dashboard'])]);
+
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertForbidden();
+
+        $admin->update(['permissions' => json_encode(['dashboard', 'coupons'])]);
+
+        $this->actingAs($admin->fresh(), 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertForbidden();
+    }
+
+    public function test_editor_needs_a_section_grant_and_stays_read_only(): void
+    {
+        $editor = $this->makeAdmin(AdminRole::Editor);
+
+        $this->actingAs($editor, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertForbidden();
+
+        $editor->update(['permissions' => json_encode(['gateways'])]);
+
+        $this->actingAs($editor->fresh(), 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertForbidden();
+
+        $this->actingAs($editor->fresh(), 'admin')
+            ->post(route('admin.gateways.toggle'), ['gateway_name' => 'zarinpal'])
+            ->assertForbidden();
     }
 }

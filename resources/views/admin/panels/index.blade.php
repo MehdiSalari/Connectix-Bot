@@ -5,7 +5,7 @@
 
     <div class="page-header">
         <h1>{{ $title }}</h1>
-        <p class="page-desc">پنل‌های VPN (Marzban، 3x-ui، Remnawave، Hiddify) و پلن‌های محلی هر پنل.</p>
+        <p class="page-desc">پنل‌های VPN (Marzban، 3x-ui، Remnawave، Hiddify، PasarGuard) و پلن‌های محلی هر پنل.</p>
     </div>
 
     <div class="card">
@@ -53,6 +53,7 @@
                                         <input type="hidden" name="sub_base" value="{{ $panel['sub_base'] ?? '' }}">
                                         <input type="hidden" name="otp" value="{{ $panel['otp'] ?? '' }}">
                                         <input type="hidden" name="squads" value="{{ $panel['squads'] ?? '' }}">
+                                        <input type="hidden" name="group_ids" value="{{ $panel['group_ids'] ?? '' }}">
                                         <input type="hidden" name="proxies_json" value="{{ $panel['proxies_json'] ?? '' }}">
                                         <input type="hidden" name="inbounds_json" value="{{ $panel['inbounds_json'] ?? '' }}">
                                         <input type="hidden" name="secret" value="">
@@ -118,7 +119,7 @@
 
                     <div class="form-row">
                         <div class="form-group col-4">
-                            <label>نام کاربری (برای Marzban / 3x-ui)</label>
+                            <label>نام کاربری (برای Marzban / 3x-ui / PasarGuard)</label>
                             <input type="text" name="username" class="form-input" maxlength="190"
                                    value="{{ $editPanel['username'] ?? '' }}" placeholder="admin">
                         </div>
@@ -179,6 +180,15 @@
                             <label>Squads (UUIDs کاما جدا شده)</label>
                             <input type="text" name="squads" class="form-input" maxlength="1000"
                                    value="{{ $editPanel['squads'] ?? '' }}" placeholder="squad-uuid-1,squad-uuid-2">
+                        </div>
+                    </div>
+
+                    <div class="form-row" id="pasarguard-fields" style="{{ ($editPanel['type'] ?? '') !== 'pasarguard' ? 'display:none' : '' }}">
+                        <div class="form-group col-6">
+                            <label>Group IDs (اختیاری؛ جداشده با ویرگول یا فاصله)</label>
+                            <input type="text" name="group_ids" class="form-input" maxlength="1000"
+                                   value="{{ $editPanel['group_ids'] ?? '' }}" placeholder="1,2">
+                            <small class="form-hint">اگر خالی باشد، Driver گروه‌های فعال پنل را کشف می‌کند.</small>
                         </div>
                     </div>
 
@@ -445,7 +455,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const typeSelect = document.getElementById('panel-type-select');
     function toggleFields() {
         const type = typeSelect?.value;
-        ['marzban','xui','remnawave','hiddify'].forEach(t => {
+        ['marzban','xui','remnawave','hiddify','pasarguard'].forEach(t => {
             const el = document.getElementById(t+'-fields');
             if (el) el.style.display = t === type ? '' : 'none';
         });

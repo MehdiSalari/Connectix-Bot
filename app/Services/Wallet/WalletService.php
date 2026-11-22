@@ -83,7 +83,8 @@ class WalletService
     /**
      * Apply a balance change and record it in the ledger atomically.
      *
-     * Returns the resulting wallet, or null when the wallet is missing.
+     * Returns the resulting wallet, or null when the wallet is missing, the
+     * amount is invalid, or a debit would exceed the available balance.
      *
      * `$announce` reproduces the one notification legacy sent from
      * `createWalletTransaction()`: an administrator credit or debit tells the
@@ -100,6 +101,10 @@ class WalletService
         WalletTransactionStatus $status = WalletTransactionStatus::Success,
         bool $announce = false,
     ): ?Wallet {
+        if ($amount <= 0) {
+            return null;
+        }
+
         $wallet = DB::transaction(function () use ($chatId, $operation, $amount, $type, $status): ?Wallet {
             // Lock the row so concurrent purchases cannot both read the old balance.
             $wallet = Wallet::query()
@@ -112,6 +117,13 @@ class WalletService
             }
 
             $current = $wallet->balanceAmount();
+
+            // The balance floor is an invariant of the ledger, not a UI
+            // concern. Enforce it under the same lock for every debit caller,
+            // including manual admin adjustments.
+            if ($operation === WalletOperation::Decrease && $current < $amount) {
+                return null;
+            }
 
             $newBalance = $operation === WalletOperation::Increase
                 ? $current + $amount
@@ -312,16 +324,19 @@ class WalletService
                 return null;
             }
 
-            $tx->forceFill(['status' => WalletTransactionStatus::Success->value])->save();
-
             $wallet = Wallet::query()
                 ->where('chat_id', $tx->chat_id)
                 ->lockForUpdate()
                 ->first();
 
             if ($wallet === null) {
+                // Do not commit a successful ledger entry unless the balance
+                // can be credited in the same transaction. The old order of
+                // operations left a SUCCESS row with no corresponding money.
                 return null;
             }
+
+            $tx->forceFill(['status' => WalletTransactionStatus::Success->value])->save();
 
             $wallet->forceFill([
                 'balance' => (string) ($wallet->balanceAmount() + (int) $tx->amount),

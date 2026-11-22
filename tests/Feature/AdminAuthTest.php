@@ -130,12 +130,14 @@ class AdminAuthTest extends TestCase
     public function test_valid_credentials_open_a_session_and_remember_the_token(): void
     {
         $admin = $this->makeAdmin();
+        $oldSessionId = $this->app['session.store']->getId();
 
         $this->post(route('admin.login.attempt'), $this->credentials())
             ->assertRedirect(route('admin.dashboard'))
             ->assertCookie('token', $admin->token);
 
         $this->assertAuthenticatedAs($admin, 'admin');
+        $this->assertNotSame($oldSessionId, $this->app['session.store']->getId());
     }
 
     public function test_signing_in_returns_to_the_page_that_was_requested(): void

@@ -18,9 +18,8 @@ use Illuminate\View\View;
  *
  * Port of the fork's gateways/index.php admin form: one card per gateway row
  * with its key, sandbox flag, minimum amount and the active toggle, plus the
- * USD rate only for the driver that prices orders in dollars. The bot-side
- * request/verify flow is a later wave; this page only writes the rows it will
- * read.
+ * USD rate only for the driver that prices orders in dollars, plus the
+ * TetraPay-specific webhook and return-mode options.
  */
 class AdminGatewayController extends Controller
 {
@@ -40,11 +39,15 @@ class AdminGatewayController extends Controller
                 'zarinpal' => 'مرچنت‌کد (Merchant ID)',
                 'nextpay' => 'کلید API (api_key)',
                 'nowpayments' => 'کلید API (API Key)',
+                'tetraminator' => 'کلید API (X-API-KEY)',
+                'tetrapay' => 'کلید API (Bearer Token)',
             ],
             'hints' => [
                 'zarinpal' => 'مرچنت‌کد ۳۶ کاراکتری از پنل زرین‌پال.',
                 'nextpay' => 'کلید API از پنل نکست‌پی (nextpay.org).',
                 'nowpayments' => 'API Key از پنل NOWPayments. مبلغ به دلار حساب می‌شود، پس «نرخ دلار (تومان)» الزامی است.',
+                'tetraminator' => 'کلید API از پنل تترامینیتور. مبلغ به تومان ارسال می‌شود؛ حداقل ۵۰٬۰۰۰ و حداکثر ۱۰٬۰۰۰٬۰۰۰ تومان.',
+                'tetrapay' => 'کلید API از پنل تتراپی. مبلغ به ریال ارسال می‌شود و نتیجه فقط با Verify سمت سرور معتبر است.',
             ],
         ]);
     }
@@ -60,6 +63,9 @@ class AdminGatewayController extends Controller
             'min_amount' => ['nullable', 'numeric', 'min:0'],
             'usd_rate_toman' => ['nullable', 'integer', 'min:0'],
             'config_json' => ['nullable', 'string'],
+            'tetrapay_mode' => ['nullable', Rule::in(['site', 'bot'])],
+            'tetrapay_webhook_secret' => ['nullable', 'string', 'max:500'],
+            'tetrapay_send_phone' => ['nullable', 'boolean'],
             'sandbox' => ['nullable', 'boolean'],
             'is_active' => ['nullable', 'boolean'],
         ]);
@@ -76,6 +82,15 @@ class AdminGatewayController extends Controller
 
         if ($validated['gateway_name'] === 'nowpayments') {
             $fields['usd_rate_toman'] = (int) ($validated['usd_rate_toman'] ?? 0);
+        }
+
+        if ($validated['gateway_name'] === 'tetrapay') {
+            $fields['tetrapay_mode'] = $validated['tetrapay_mode'] ?? 'site';
+            $fields['tetrapay_send_phone'] = $request->boolean('tetrapay_send_phone');
+
+            if (filled($validated['tetrapay_webhook_secret'] ?? null)) {
+                $fields['tetrapay_webhook_secret'] = $validated['tetrapay_webhook_secret'];
+            }
         }
 
         try {

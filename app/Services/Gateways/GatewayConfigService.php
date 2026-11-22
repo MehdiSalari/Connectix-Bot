@@ -28,6 +28,8 @@ class GatewayConfigService
         'zarinpal' => 'زرین‌پال',
         'nextpay' => 'نکست‌پی',
         'nowpayments' => 'NOWPayments',
+        'tetraminator' => 'تترامینیتور',
+        'tetrapay' => 'تتراپی',
     ];
 
     /** The row title seeded for each driver. */
@@ -35,6 +37,8 @@ class GatewayConfigService
         'zarinpal' => 'درگاه زرین‌پال',
         'nextpay' => 'درگاه نکست‌پی',
         'nowpayments' => 'درگاه NOWPayments (کریپتو)',
+        'tetraminator' => 'درگاه تترامینیتور',
+        'tetrapay' => 'درگاه تتراپی',
     ];
 
     /**
@@ -48,6 +52,8 @@ class GatewayConfigService
         'zarinpal' => ['merchant_id'],
         'nextpay' => ['api_key'],
         'nowpayments' => ['api_key', 'config_json.usd_rate_toman'],
+        'tetraminator' => ['api_key'],
+        'tetrapay' => ['api_key'],
     ];
 
     /** The sort order seeded per driver (the fork's meta sort). */
@@ -55,6 +61,8 @@ class GatewayConfigService
         'zarinpal' => 10,
         'nextpay' => 20,
         'nowpayments' => 30,
+        'tetraminator' => 40,
+        'tetrapay' => 50,
     ];
 
     /** The amount unit the fork seeded per driver, as the schema's currency. */
@@ -62,6 +70,8 @@ class GatewayConfigService
         'zarinpal' => 'IRR',
         'nextpay' => 'IRT',
         'nowpayments' => 'IRT',
+        'tetraminator' => 'IRT',
+        'tetrapay' => 'IRR',
     ];
 
     /**
@@ -149,6 +159,19 @@ class GatewayConfigService
             $updates['config_json'] = json_encode($config, JSON_UNESCAPED_UNICODE);
         }
 
+        if ($gatewayName === 'tetrapay' && array_intersect(
+            ['tetrapay_mode', 'tetrapay_webhook_secret', 'tetrapay_send_phone'],
+            array_keys($fields),
+        ) !== []) {
+            $config = $this->decodeConfig($updates['config_json'] ?? $gateway->config_json);
+            $config['mode'] = in_array($fields['tetrapay_mode'] ?? ($config['mode'] ?? 'site'), ['site', 'bot'], true)
+                ? ($fields['tetrapay_mode'] ?? ($config['mode'] ?? 'site'))
+                : 'site';
+            $config['webhook_secret'] = trim((string) ($fields['tetrapay_webhook_secret'] ?? ($config['webhook_secret'] ?? '')));
+            $config['send_phone'] = ! empty($fields['tetrapay_send_phone']) ? '1' : '0';
+            $updates['config_json'] = json_encode($config, JSON_UNESCAPED_UNICODE);
+        }
+
         if ((bool) ($updates['is_active'] ?? $gateway->is_active)) {
             $this->assertActivatable($gatewayName, array_merge($gateway->getAttributes(), $updates));
         }
@@ -203,9 +226,9 @@ class GatewayConfigService
                 'api_key' => null,
                 'merchant_id' => null,
                 'secret_key' => null,
-                'sandbox' => $gatewayName !== 'nextpay',
+                'sandbox' => in_array($gatewayName, ['zarinpal', 'nowpayments'], true),
                 'currency' => self::CURRENCIES[$gatewayName],
-                'min_amount' => 10000,
+                'min_amount' => $gatewayName === 'tetraminator' ? 50000 : 10000,
                 'sort_order' => self::SORT_ORDER[$gatewayName],
                 'config_json' => null,
             ],
@@ -226,7 +249,7 @@ class GatewayConfigService
             ]);
         }
 
-        if (in_array($gatewayName, ['nextpay', 'nowpayments'], true)
+        if (in_array($gatewayName, ['nextpay', 'nowpayments', 'tetraminator', 'tetrapay'], true)
             && trim((string) ($values['api_key'] ?? '')) === '') {
             throw ValidationException::withMessages([
                 'api_key' => 'بدون کلید API نمی‌شود درگاه را فعال کرد.',

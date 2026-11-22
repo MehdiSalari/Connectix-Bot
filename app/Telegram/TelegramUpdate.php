@@ -71,6 +71,16 @@ final readonly class TelegramUpdate
         return $chatId === null ? null : (string) $chatId;
     }
 
+    /** Telegram chat type. Account and payment operations must run in private chats only. */
+    public function chatType(): ?string
+    {
+        $type = $this->message()['chat']['type']
+            ?? $this->callbackQuery()['message']['chat']['type']
+            ?? null;
+
+        return $type === null ? null : (string) $type;
+    }
+
     /**
      * Telegram username without the leading `@`, as stored on `users`.
      */

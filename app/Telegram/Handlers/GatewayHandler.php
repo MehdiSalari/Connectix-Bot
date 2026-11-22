@@ -131,7 +131,7 @@ class GatewayHandler implements UpdateHandler
             return;
         }
 
-        if ($order->status === 'PENDING') {
+        if (in_array($order->status, ['PENDING', 'WAITING'], true)) {
             $this->gateways->markFailed($orderId, 'CANCELED');
             $this->render($update, $user, '❌ سفارش لغو شد.', [['text' => '🏡 | خانه', 'callback_data' => 'main_menu']]);
 

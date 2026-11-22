@@ -18,6 +18,7 @@ use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
 use App\Services\Wallet\DepositService;
 use App\Services\Wallet\WalletService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -184,6 +185,99 @@ class ReceiptService
         return $transaction;
     }
 
+    /**
+     * Match a newly received bank SMS to a receipt that arrived first.
+     *
+     * Only one pending card purchase or card-to-card wallet deposit created in
+     * the last 15 minutes may match. Ambiguous amounts are deliberately left
+     * for administrator review. The SMS is reserved before any external panel
+     * call or wallet credit, so a competing request cannot consume it too.
+     */
+    public function settleWaitingFromSms(int $amount): bool
+    {
+        if ($amount <= 0 || ! $this->sms->isEnabled()) {
+            return false;
+        }
+
+        $candidate = DB::transaction(function () use ($amount): ?array {
+            $since = now()->subMinutes(15);
+
+            $payments = Payment::query()
+                ->whereNull('is_paid')
+                ->where('method', PaymentMethod::Card->value)
+                ->where('created_at', '>=', $since)
+                ->lockForUpdate()
+                ->get()
+                ->filter(fn (Payment $payment): bool => $payment->priceAmount() === $amount)
+                ->values();
+
+            $walletTransactions = WalletTransaction::query()
+                ->where('status', 'PENDING')
+                ->where('operation', 'INCREASE')
+                ->where('type', 'CARD_TO_CARD')
+                ->where('created_at', '>=', $since)
+                ->lockForUpdate()
+                ->get()
+                ->filter(fn (WalletTransaction $transaction): bool => (int) str_replace(',', '', (string) $transaction->amount) === $amount
+                )
+                ->values();
+
+            if ($payments->count() + $walletTransactions->count() !== 1) {
+                return null;
+            }
+
+            if ($payments->count() === 1) {
+                $payment = $payments->first();
+                $reserved = $this->sms->claimAndLink($amount, (int) $payment->id, SmsPaymentType::Buy);
+
+                return $reserved === null ? null : ['kind' => 'payment', 'id' => (int) $payment->id];
+            }
+
+            $transaction = $walletTransactions->first();
+            $reserved = $this->sms->claimAndLink($amount, (int) $transaction->id, SmsPaymentType::Wallet);
+
+            return $reserved === null ? null : ['kind' => 'wallet', 'id' => (int) $transaction->id];
+        });
+
+        if ($candidate === null) {
+            return false;
+        }
+
+        if ($candidate['kind'] === 'payment') {
+            $payment = Payment::query()->find($candidate['id']);
+
+            if ($payment === null) {
+                return false;
+            }
+
+            $result = $this->provisioner->provision($payment);
+
+            if (! $result->isProvisioned() && ! $result->isAlreadyDecided()) {
+                Log::error('A receipt-first bank SMS was reserved, but provisioning needs admin review.', [
+                    'payment_id' => $payment->id,
+                    'reason' => $result->reason,
+                ]);
+
+                return false;
+            }
+
+            return true;
+        }
+
+        $outcome = $this->deposits->approve($candidate['id']);
+
+        if (! $outcome->isApproved()) {
+            Log::error('A receipt-first bank SMS was reserved, but wallet credit needs admin review.', [
+                'transaction_id' => $candidate['id'],
+                'outcome' => $outcome->status,
+            ]);
+
+            return false;
+        }
+
+        return true;
+    }
+
     // -----------------------------------------------------------------
     // Auto-payment
     // -----------------------------------------------------------------
@@ -202,7 +296,11 @@ class ReceiptService
             return false;
         }
 
-        $deposit = $this->sms->claim($this->purchase->amountDue($state));
+        $deposit = $this->sms->claimAndLink(
+            $this->purchase->amountDue($state),
+            (int) $payment->id,
+            SmsPaymentType::Buy,
+        );
 
         if ($deposit === null) {
             return false;
@@ -211,7 +309,10 @@ class ReceiptService
         $result = $this->provisioner->provision($payment);
 
         if (! $result->isProvisioned()) {
-            Log::error('Auto-payment could not provision the order; the SMS stays unmatched.', [
+            // Keep the SMS reserved for this order. Releasing it after an
+            // ambiguous remote timeout could let another order consume the
+            // same real-world transfer. The receipt continues to admin review.
+            Log::error('Auto-payment could not provision the order; the SMS remains reserved for admin review.', [
                 'payment_id' => $payment->id,
                 'sms_id' => $deposit->id,
                 'reason' => $result->reason,
@@ -219,8 +320,6 @@ class ReceiptService
 
             return false;
         }
-
-        $this->sms->link($deposit, (int) $payment->id, SmsPaymentType::Buy);
 
         $this->state->clear($user);
 
@@ -240,7 +339,11 @@ class ReceiptService
             return false;
         }
 
-        $deposit = $this->sms->claim((int) $transaction->amount);
+        $deposit = $this->sms->claimAndLink(
+            (int) $transaction->amount,
+            (int) $transaction->id,
+            SmsPaymentType::Wallet,
+        );
 
         if ($deposit === null) {
             return false;
@@ -249,15 +352,13 @@ class ReceiptService
         $outcome = $this->deposits->approve((int) $transaction->id);
 
         if (! $outcome->isApproved()) {
-            Log::error('Auto-payment could not approve the wallet deposit; the SMS stays unmatched.', [
+            Log::error('Auto-payment could not approve the wallet deposit; the SMS remains reserved for admin review.', [
                 'transaction_id' => $transaction->id,
                 'sms_id' => $deposit->id,
             ]);
 
             return false;
         }
-
-        $this->sms->link($deposit, (int) $transaction->id, SmsPaymentType::Wallet);
 
         $this->state->clear($user);
 

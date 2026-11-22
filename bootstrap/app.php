@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\AuthenticateAdmin;
+use App\Http\Middleware\EnsureAdminPermission;
 use App\Http\Middleware\EnsureAdminRole;
 use App\Http\Middleware\EnsureInstalled;
 use App\Http\Middleware\ProtectSetup;
@@ -62,6 +63,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'telegram.webhook' => VerifyTelegramWebhook::class,
             'admin.auth' => AuthenticateAdmin::class,
             'admin.role' => EnsureAdminRole::class,
+            'admin.permission' => EnsureAdminPermission::class,
             'setup.protect' => ProtectSetup::class,
         ]);
     })

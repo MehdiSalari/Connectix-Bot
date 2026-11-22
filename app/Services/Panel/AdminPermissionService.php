@@ -13,11 +13,9 @@ use App\Models\Admin;
  * Port of the feature fork's services/PermissionService.php, reduced to the
  * two roles this rewrite's `admins.role` column actually holds:
  *
- *  - the fork's super_admin (the installer's primary account) and admin
- *    (day-to-day operations) collapse into AdminRole::Admin;
- *  - the fork's support tier (read-only: dashboard, tickets, user lookup)
- *    maps onto AdminRole::Editor, the second role the legacy column already
- *    carried.
+ *  - the fork's super_admin is represented by `admins.is_primary`;
+ *  - the fork's admin maps onto AdminRole::Admin;
+ *  - the fork's support tier maps onto AdminRole::Editor.
  *
  * The fork's model is otherwise kept as-is:
  *
@@ -31,9 +29,8 @@ use App\Models\Admin;
  *    lock an administrator out of the panel entirely, exactly as
  *    PermissionService::permissionsFor() did with its forced `dashboard`.
  *
- * The route middleware (`admin.role`) remains the hard gate for panel pages;
- * this service is the catalogue and the per-account decision layer the fork
- * used both for the menu and for the pages behind it.
+ * `EnsureAdminPermission` applies these per-account decisions to every named
+ * admin route. `admin.role` remains an additional role gate for mutations.
  */
 class AdminPermissionService
 {
@@ -44,7 +41,7 @@ class AdminPermissionService
      *
      * @var list<string>
      */
-    private const RESERVED = ['admins'];
+    private const RESERVED = ['admins', 'gateways'];
 
     /**
      * The read-only set the Editor role starts with — the fork's support
@@ -53,9 +50,7 @@ class AdminPermissionService
      *
      * @var list<string>
      */
-    private const EDITOR_DEFAULTS = [
-        'dashboard', 'users', 'orders', 'wallet', 'sms', 'tickets',
-    ];
+    private const EDITOR_DEFAULTS = ['dashboard', 'users', 'tickets'];
 
     /**
      * The grantable sections, key => Persian label.
@@ -94,6 +89,71 @@ class AdminPermissionService
             'features' => 'ویژگی‌های ویژه',
             'db_backup' => 'بکاپ دیتابیس',
         ];
+    }
+
+    /**
+     * Permissions that may be granted to a non-primary administrator.
+     * Super-admin-only sections remain in the catalogue for route checks and
+     * primary-admin navigation, but never appear as assignable checkboxes.
+     *
+     * @return array<string, string>
+     */
+    public static function grantablePermissions(): array
+    {
+        return array_diff_key(self::availablePermissions(), array_flip(self::RESERVED));
+    }
+
+    /**
+     * Resolve a named admin route to the section permission that protects it.
+     * A null result is deliberately not an allow decision: the middleware
+     * fails closed for unmapped routes. Admin management is separately gated
+     * by `admin.role:admin`, and logout must remain available to every session.
+     */
+    public static function permissionForRoute(?string $routeName): ?string
+    {
+        if ($routeName === 'admin.dashboard') {
+            return 'dashboard';
+        }
+
+        $prefixes = [
+            'admin.admins.' => 'admins',
+            'admin.users.' => 'users',
+            'admin.clients.' => 'users',
+            'admin.localservices.' => 'users',
+            'admin.orders.' => 'orders',
+            'admin.wallet-transactions.' => 'wallet',
+            'admin.sms-payments.' => 'sms',
+            'admin.resellers.' => 'resellers',
+            'admin.tickets.' => 'tickets',
+            'admin.gateways.' => 'gateways',
+            'admin.panels.' => 'panels',
+            'admin.crypto.' => 'crypto',
+            'admin.coupons.' => 'coupons',
+            'admin.custom-plan.' => 'custom_plan',
+            'admin.flash-sales.' => 'flash_sales',
+            'admin.loyalty.' => 'loyalty',
+            'admin.cards.' => 'cards',
+            'admin.buttons.' => 'buttons',
+            'admin.emojis.' => 'emojis',
+            'admin.broadcast.' => 'broadcast',
+            'admin.winback.' => 'winback',
+            'admin.notifications.' => 'notifications',
+            'admin.features.' => 'features',
+            'admin.settings.' => 'features',
+            'admin.guides.' => 'features',
+        ];
+
+        foreach ($prefixes as $prefix => $permission) {
+            if (str_starts_with((string) $routeName, $prefix)) {
+                return $permission;
+            }
+        }
+
+        return match ($routeName) {
+            'admin.appearance', 'admin.appearance.store' => 'appearance',
+            'admin.account.show', 'admin.activity.index', 'admin.security.show' => 'dashboard',
+            default => null,
+        };
     }
 
     /**
@@ -141,7 +201,7 @@ class AdminPermissionService
 
         $keys = array_values(array_intersect(
             array_map('strval', $decoded),
-            array_keys(self::availablePermissions()),
+            array_keys(self::grantablePermissions()),
         ));
 
         // The reserved section is what this service manages — it never rides
@@ -160,6 +220,10 @@ class AdminPermissionService
      */
     public static function permissionsFor(Admin $admin): array
     {
+        if ((bool) $admin->is_primary) {
+            return array_keys(self::availablePermissions());
+        }
+
         $explicit = self::explicitPermissions($admin);
 
         if ($explicit !== null) {
@@ -189,6 +253,16 @@ class AdminPermissionService
         $active = $admin->is_active === null ? true : (bool) $admin->is_active;
 
         if (! $active) {
+            return false;
+        }
+
+        // The installer's primary account represents the fork's super_admin
+        // and alone receives the SUPER_ONLY sections (gateways/admins).
+        if ((bool) $admin->is_primary) {
+            return true;
+        }
+
+        if (in_array($permission, self::RESERVED, true)) {
             return false;
         }
 

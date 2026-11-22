@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Panels;
 
+use App\Models\Client;
 use App\Models\LocalPlan;
 use App\Models\Panel;
 use App\Services\Panels\Drivers\HiddifyDriver;
 use App\Services\Panels\Drivers\MarzbanDriver;
 use App\Services\Panels\Drivers\PanelDriverInterface;
+use App\Services\Panels\Drivers\PasarGuardDriver;
 use App\Services\Panels\Drivers\RemnawaveDriver;
 use App\Services\Panels\Drivers\XuiDriver;
 use Illuminate\Support\Facades\Crypt;
@@ -34,6 +36,7 @@ class PanelNodeService
         'xui' => '3x-ui',
         'remnawave' => 'Remnawave',
         'hiddify' => 'Hiddify',
+        'pasarguard' => 'PasarGuard',
     ];
 
     /** Plan groups the purchase menu buckets plans into (fork: GROUPS). */
@@ -117,7 +120,7 @@ class PanelNodeService
             'verify_ssl' => (bool) ($input['verify_ssl'] ?? true),
         ];
 
-        foreach (['inbound_id', 'flow', 'sub_base', 'otp', 'squads'] as $key) {
+        foreach (['inbound_id', 'flow', 'sub_base', 'otp', 'squads', 'group_ids'] as $key) {
             $value = trim((string) ($input[$key] ?? ''));
 
             if ($value !== '') {
@@ -202,6 +205,13 @@ class PanelNodeService
             return ['ok' => false, 'msg' => 'ابتدا پلن‌های متصل به این پنل را حذف کنید.'];
         }
 
+        // Sold/attached services use P{panelId}_{remoteId}. Deleting their
+        // owning panel would orphan the local owner mapping and break account
+        // lookup, so preserve the sold-client guard from the legacy service.
+        if (Client::query()->whereRaw("id LIKE ? ESCAPE '!'", ["P{$id}!_%"])->exists()) {
+            return ['ok' => false, 'msg' => 'این پنل سرویس متصل دارد؛ ابتدا سرویس‌های آن را منتقل یا حذف کنید.'];
+        }
+
         $panel->delete();
 
         return ['ok' => true, 'msg' => 'پنل حذف شد.'];
@@ -233,6 +243,7 @@ class PanelNodeService
             'xui' => new XuiDriver($panel),
             'remnawave' => new RemnawaveDriver($panel),
             'hiddify' => new HiddifyDriver($panel),
+            'pasarguard' => new PasarGuardDriver($panel),
             default => throw new \InvalidArgumentException('نوع پنل نامعتبر است.'),
         };
     }

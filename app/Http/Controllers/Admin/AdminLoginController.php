@@ -101,6 +101,7 @@ class AdminLoginController extends Controller
         }
 
         Auth::guard('admin')->login($admin);
+        $request->session()->regenerate();
 
         return redirect()->intended(route('admin.dashboard'))
             ->withCookie($this->rememberToken($request, $admin));
@@ -191,6 +192,7 @@ class AdminLoginController extends Controller
         $this->forgetTwoFactor($request);
 
         Auth::guard('admin')->login($admin);
+        $request->session()->regenerate();
 
         $response = redirect()->intended(route('admin.dashboard'));
 
@@ -238,6 +240,7 @@ class AdminLoginController extends Controller
         }
 
         Auth::guard('admin')->login($admin);
+        $request->session()->regenerate();
 
         return redirect()->route('admin.dashboard');
     }

@@ -126,6 +126,8 @@ class ChromeSkinsTest extends TestCase
 
     public function test_the_channel_card_only_appears_when_a_channel_is_configured(): void
     {
+        config(['connectix_bot.channel_telegram' => '']);
+
         $without = $this->actingAsAdmin()->get(route('admin.dashboard'))->assertOk()->getContent();
         $this->assertStringNotContainsString('pl-channel', $without);
 

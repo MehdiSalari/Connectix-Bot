@@ -9,6 +9,7 @@ use App\Models\Admin;
 use App\Services\Panel\AdminPermissionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 /**
@@ -53,7 +54,9 @@ class AdminAdminsTest extends TestCase
 
     private function postingAs(AdminRole $role = AdminRole::Admin)
     {
-        return $this->actingAs($this->makeAdmin($role), 'admin');
+        return $this->actingAs($this->makeAdmin($role, [
+            'is_primary' => $role === AdminRole::Admin,
+        ]), 'admin');
     }
 
     // -----------------------------------------------------------------
@@ -72,6 +75,17 @@ class AdminAdminsTest extends TestCase
             ->assertSee($plain->email)
             ->assertSee('ادمین اصلی')
             ->assertSee('غیرفعال');
+    }
+
+    public function test_only_the_primary_admin_can_open_admin_management(): void
+    {
+        $this->actingAs($this->makeAdmin(AdminRole::Admin), 'admin')
+            ->get(route('admin.admins.index'))
+            ->assertForbidden();
+
+        $this->actingAs($this->makeAdmin(AdminRole::Admin, ['is_primary' => true]), 'admin')
+            ->get(route('admin.admins.index'))
+            ->assertOk();
     }
 
     // -----------------------------------------------------------------
@@ -193,7 +207,7 @@ class AdminAdminsTest extends TestCase
 
         $this->postingAs()
             ->post(route('admin.admins.permissions', $editor), [
-                'permissions' => ['dashboard', 'tickets', 'users', 'gateways', 'admins'],
+                'permissions' => ['dashboard', 'tickets', 'users', 'orders'],
             ])
             ->assertRedirect()
             ->assertSessionHas('success');
@@ -204,9 +218,10 @@ class AdminAdminsTest extends TestCase
         $stored = json_decode((string) $editor->permissions, true);
         $this->assertIsArray($stored);
         $this->assertContains('tickets', $stored);
-        $this->assertContains('gateways', $stored);
-        // The reserved section never rides in through an explicit grant.
+        $this->assertContains('orders', $stored);
+        // Super-admin-only sections never ride in through an explicit grant.
         $this->assertNotContains('admins', $stored);
+        $this->assertNotContains('gateways', $stored);
 
         // And the service answers from that list.
         $this->assertTrue(AdminPermissionService::can($editor, 'tickets'));
@@ -214,8 +229,28 @@ class AdminAdminsTest extends TestCase
         $this->assertTrue(AdminPermissionService::can($editor, 'dashboard'));
         $this->assertFalse(AdminPermissionService::can($editor, 'broadcast'));
         $this->assertFalse(AdminPermissionService::can($editor, 'admins'));
-        // A role default a grant replaced: orders was never granted here.
-        $this->assertFalse(AdminPermissionService::can($editor, 'orders'));
+        // An explicit grant replaces the role defaults but retains this grant.
+        $this->assertTrue(AdminPermissionService::can($editor, 'orders'));
+    }
+
+    public function test_every_protected_admin_route_has_a_section_permission_mapping(): void
+    {
+        foreach (Route::getRoutes() as $route) {
+            if (! in_array('admin.permission', $route->gatherMiddleware(), true)) {
+                continue;
+            }
+
+            $name = $route->getName();
+
+            if ($name === 'admin.logout') {
+                continue;
+            }
+
+            $this->assertNotNull(
+                AdminPermissionService::permissionForRoute($name),
+                "Admin route [{$name}] has no permission mapping."
+            );
+        }
     }
 
     public function test_role_defaults_answer_when_no_explicit_list_exists(): void
@@ -223,19 +258,24 @@ class AdminAdminsTest extends TestCase
         $admin = $this->makeAdmin(AdminRole::Admin);
         $editor = $this->makeAdmin(AdminRole::Editor);
 
-        // An Admin holds everything except the reserved section.
+        // A non-primary Admin holds day-to-day permissions, not super-only sections.
         $this->assertTrue(AdminPermissionService::can($admin, 'tickets'));
         $this->assertTrue(AdminPermissionService::can($admin, 'broadcast'));
         $this->assertTrue(AdminPermissionService::can($admin, 'db_backup'));
         $this->assertFalse(AdminPermissionService::can($admin, 'admins'));
+        $this->assertFalse(AdminPermissionService::can($admin, 'gateways'));
 
         // The Editor keeps its read-only set only.
         $this->assertTrue(AdminPermissionService::can($editor, 'tickets'));
         $this->assertTrue(AdminPermissionService::can($editor, 'users'));
-        $this->assertTrue(AdminPermissionService::can($editor, 'orders'));
+        $this->assertFalse(AdminPermissionService::can($editor, 'orders'));
         $this->assertFalse(AdminPermissionService::can($editor, 'broadcast'));
         $this->assertFalse(AdminPermissionService::can($editor, 'db_backup'));
         $this->assertFalse(AdminPermissionService::can($editor, 'admins'));
+
+        $primary = $this->makeAdmin(AdminRole::Admin, ['is_primary' => true]);
+        $this->assertTrue(AdminPermissionService::can($primary, 'gateways'));
+        $this->assertTrue(AdminPermissionService::can($primary, 'admins'));
 
         // A deactivated account holds nothing at all.
         $editor->forceFill(['is_active' => false])->save();

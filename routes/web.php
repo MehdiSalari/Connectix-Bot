@@ -65,8 +65,9 @@ Route::post('/telegram/webhook', TelegramWebhookController::class)
 |--------------------------------------------------------------------------
 |
 | Port of bank/sms.php: the bank gateway posts the raw transfer SMS here, and
-| it is stored for the SMS auto-payment matching. Like the legacy endpoint it
-| carries no secret, so it is exempt from CSRF verification.
+| it is stored for SMS auto-payment matching. It is exempt from CSRF because
+| it is a server-to-server webhook; BANK_SMS_SECRET is mandatory and checked
+| with a constant-time comparison before any financial processing.
 |
 */
 
@@ -170,7 +171,7 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
     Route::get('login/2fa/cancel', [AdminLoginController::class, 'cancelTwoFactor'])
         ->name('login.2fa.cancel');
 
-    Route::middleware('admin.auth')->group(function (): void {
+    Route::middleware(['admin.auth', 'admin.permission'])->group(function (): void {
         Route::post('logout', [AdminLoginController::class, 'logout'])->name('logout');
 
         Route::get('/', AdminDashboardController::class)

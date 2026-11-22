@@ -62,6 +62,7 @@ class AdminFeaturesTest extends TestCase
             'token' => 'panel-token-a',
             'chat_id' => '10',
             'role' => $role,
+            'permissions' => $role === AdminRole::Editor ? json_encode(['dashboard', 'features']) : null,
         ]);
     }
 

@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Enums\WalletOperation;
 use App\Enums\WalletTransactionType;
+use App\Models\Wallet;
 use App\Services\Wallet\WalletService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -80,6 +81,17 @@ class WalletServiceTest extends TestCase
         $this->assertSame(750, $wallet?->balanceAmount());
     }
 
+    public function test_a_debit_cannot_make_the_wallet_negative_or_write_a_ledger_entry(): void
+    {
+        $this->makeWallet('555', 1000);
+
+        $wallet = $this->wallets->decrease('555', 1500, WalletTransactionType::DoneByAdmin);
+
+        $this->assertNull($wallet);
+        $this->assertSame(1000, $this->wallets->balance('555'));
+        $this->assertSame(0, $this->wallets->transactionsFor('555')->count());
+    }
+
     public function test_an_admin_credit_announces_the_amount(): void
     {
         $this->makeWallet('555');
@@ -94,7 +106,7 @@ class WalletServiceTest extends TestCase
 
     public function test_an_admin_debit_announces_the_amount(): void
     {
-        $this->makeWallet('555');
+        $this->makeWallet('555', 5000);
 
         $this->wallets->adjust(
             '555',
@@ -142,5 +154,23 @@ class WalletServiceTest extends TestCase
     {
         $this->assertNull($this->wallets->increase('missing', 100, announce: true));
         $this->assertNull($this->sentText());
+    }
+
+    public function test_a_deposit_cannot_be_marked_successful_when_its_wallet_is_missing(): void
+    {
+        $wallet = $this->wallets->create('555', 0);
+        $transaction = $this->wallets->createPendingDeposit('555', 25000);
+
+        $this->assertNotNull($wallet);
+        $this->assertNotNull($transaction);
+
+        $wallet->delete();
+
+        $this->assertNull($this->wallets->approveDeposit($transaction));
+        $this->assertDatabaseHas('wallet_transactions', [
+            'id' => $transaction->id,
+            'status' => 'PENDING',
+        ]);
+        $this->assertSame(0, Wallet::query()->where('chat_id', '555')->count());
     }
 }

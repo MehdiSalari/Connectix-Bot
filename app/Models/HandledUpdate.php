@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Support\LogRedaction;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
- * One handled Telegram update, keyed by `update_id`.
+ * One Telegram update with retryable processing state, keyed by `update_id`.
  *
- * The row is written before the update is handed to the gateway and doubles as
- * the "already processed" check: a redelivered update fails to insert, which is
- * how a Telegram retry is turned into a cheap no-op instead of a second order.
+ * A PROCESSING row suppresses concurrent deliveries, PROCESSED rows are
+ * idempotent no-ops, and FAILED/stale PROCESSING rows may be retried.
  *
  * @property int $update_id
  */
@@ -29,12 +31,21 @@ class HandledUpdate extends Model
 
     protected $guarded = [];
 
+    protected function casts(): array
+    {
+        return [
+            'handled_at' => 'datetime',
+            'processed_at' => 'datetime',
+            'failed_at' => 'datetime',
+        ];
+    }
+
     /**
      * Record the update and report whether it is new.
      *
-     * A duplicate is detected by the primary key rather than by a
-     * read-then-write, so two simultaneous redeliveries of the same update
-     * still settle on exactly one handler run.
+     * A row lock and primary key ensure only one concurrent delivery owns the
+     * handler. Failed updates and processing rows stale for five minutes can
+     * be reclaimed by Telegram's retry delivery.
      */
     public static function claim(int $updateId): bool
     {
@@ -42,9 +53,61 @@ class HandledUpdate extends Model
             return true;
         }
 
-        return static::query()->insertOrIgnore([
-            'update_id' => $updateId,
-            'handled_at' => now(),
-        ]) > 0;
+        return DB::transaction(function () use ($updateId): bool {
+            $record = static::query()->whereKey($updateId)->lockForUpdate()->first();
+
+            if ($record === null) {
+                $inserted = static::query()->insertOrIgnore([
+                    'update_id' => $updateId,
+                    'handled_at' => now(),
+                    'status' => 'PROCESSING',
+                    'attempts' => 1,
+                ]);
+
+                if ($inserted > 0) {
+                    return true;
+                }
+
+                $record = static::query()->whereKey($updateId)->lockForUpdate()->first();
+            }
+
+            if ($record === null || $record->status === 'PROCESSED') {
+                return false;
+            }
+
+            if ($record->status === 'PROCESSING' && $record->handled_at !== null
+                && $record->handled_at->gt(now()->subMinutes(5))) {
+                return false;
+            }
+
+            $record->forceFill([
+                'status' => 'PROCESSING',
+                'attempts' => ((int) $record->attempts) + 1,
+                'handled_at' => now(),
+                'failed_at' => null,
+                'last_error' => null,
+            ])->save();
+
+            return true;
+        });
+    }
+
+    public static function markProcessed(int $updateId): void
+    {
+        static::query()->whereKey($updateId)->update([
+            'status' => 'PROCESSED',
+            'processed_at' => now(),
+            'failed_at' => null,
+            'last_error' => null,
+        ]);
+    }
+
+    public static function markFailed(int $updateId, Throwable $exception): void
+    {
+        static::query()->whereKey($updateId)->where('status', 'PROCESSING')->update([
+            'status' => 'FAILED',
+            'failed_at' => now(),
+            'last_error' => mb_substr(LogRedaction::mask($exception::class.': '.$exception->getMessage()), 0, 255),
+        ]);
     }
 }

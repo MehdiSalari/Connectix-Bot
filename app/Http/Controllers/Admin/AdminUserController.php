@@ -273,25 +273,13 @@ class AdminUserController extends Controller
         );
 
         if ($wallet === null) {
+            if (! $increase) {
+                $available = number_format($this->wallets->balance($chatId));
+
+                return back()->with('error', "موجودی کیف پول این کاربر کافی نیست (موجودی فعلی: {$available} تومان).");
+            }
+
             return back()->with('error', 'کیف پول کاربر ساخته نشد؛ موجودی تغییر نکرد.');
-        }
-
-        if (! $increase && $wallet->balanceAmount() < 0) {
-            // The service applies the arithmetic inside a transaction and has
-            // already committed, so the overdraft is undone here rather than
-            // refused up front - the two would need the same check in the
-            // service to be correct for every caller, and the purchase flow
-            // already guards its own debit before calling it.
-            $this->wallets->adjust(
-                $chatId,
-                WalletOperation::Increase,
-                $amount,
-                WalletTransactionType::DoneByAdmin,
-            );
-
-            $available = number_format($wallet->balanceAmount() + $amount);
-
-            return back()->with('error', "موجودی کیف پول این کاربر کافی نیست (موجودی فعلی: {$available} تومان).");
         }
 
         $balance = number_format($wallet->balanceAmount());

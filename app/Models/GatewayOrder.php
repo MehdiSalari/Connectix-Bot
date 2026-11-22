@@ -31,9 +31,11 @@ class GatewayOrder extends Model
             'wallet_tx_id' => 'integer',
             'amount_toman' => 'integer',
             'amount_sent' => 'integer',
+            'payable_toman' => 'integer',
             'created_at' => 'datetime',
             'updated_at' => 'datetime',
             'paid_at' => 'datetime',
+            'gateway_expires_at' => 'datetime',
         ];
     }
 
@@ -44,6 +46,6 @@ class GatewayOrder extends Model
 
     public function isPaid(): bool
     {
-        return $this->status === 'PAID' || $this->paid_at !== null;
+        return in_array($this->status, ['PAID', 'COMPLETED'], true) || $this->paid_at !== null;
     }
 }

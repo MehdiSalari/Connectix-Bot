@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Bank;
 
 use App\Exceptions\TelegramApiException;
 use App\Http\Controllers\Controller;
+use App\Services\Payment\ReceiptService;
 use App\Services\Payment\SmsPaymentService;
 use App\Services\Telegram\TelegramService;
 use Illuminate\Http\JsonResponse;
@@ -31,13 +32,25 @@ use Illuminate\Support\Facades\Log;
  */
 class BankSmsController extends Controller
 {
+    private const MAX_BODY_BYTES = 65536;
+
+    private const MAX_MESSAGE_CHARS = 2000;
+
     public function __construct(
         private readonly SmsPaymentService $sms,
+        private readonly ReceiptService $receipts,
         private readonly TelegramService $telegram,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
     {
+        if (strlen($request->getContent()) > self::MAX_BODY_BYTES) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Request body is too large',
+            ], 413);
+        }
+
         $contentType = strtolower(trim((string) $request->header('Content-Type')));
 
         if (! in_array($contentType, ['application/json', 'application/json; charset=utf-8'], true)) {
@@ -47,21 +60,27 @@ class BankSmsController extends Controller
             ], 406);
         }
 
-        // The gateway posts to a fixed URL anyone can reach. An unset secret
-        // keeps the legacy contract (the old bank integration sends nothing
-        // extra); a set one must arrive in the header, compared without a
-        // timing tell.
-        $secret = (string) config('connectix_bot.bank.secret', '');
+        // This is a public financial webhook. Missing configuration is an
+        // operational error, never permission to accept unauthenticated money
+        // events. Keep the endpoint fail-closed in every environment.
+        $secret = trim((string) config('connectix_bot.bank.secret', ''));
 
-        if ($secret !== '') {
-            $provided = (string) $request->header('X-Bank-Sms-Secret', '');
+        if ($secret === '') {
+            Log::critical('Bank SMS webhook rejected a request because BANK_SMS_SECRET is not configured.');
 
-            if (! hash_equals($secret, $provided)) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Unauthorized',
-                ], 403);
-            }
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Bank SMS webhook authentication is not configured',
+            ], 503);
+        }
+
+        $provided = (string) $request->header('X-Bank-Sms-Secret', '');
+
+        if ($provided === '' || ! hash_equals($secret, $provided)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Unauthorized',
+            ], 403);
         }
 
         $message = trim((string) $request->input('msg'));
@@ -71,6 +90,13 @@ class BankSmsController extends Controller
                 'status' => 'error',
                 'message' => 'Missing required field [msg]',
             ], 400);
+        }
+
+        if (mb_strlen($message) > self::MAX_MESSAGE_CHARS) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Bank SMS message is too long',
+            ], 413);
         }
 
         $bank = $this->sms->bankName();
@@ -108,6 +134,19 @@ class BankSmsController extends Controller
         }
 
         $deposit = $this->sms->record($message, $amount, $bank);
+
+        // The buyer may have sent the receipt first. Attempt the reverse-order
+        // match even when this POST was a duplicate delivery: the original SMS
+        // row may still be waiting for that receipt.
+        try {
+            $this->receipts->settleWaitingFromSms($amount);
+        } catch (\Throwable $e) {
+            Log::error('Could not match an inbound bank SMS to a waiting receipt.', [
+                'bank' => $bank,
+                'amount' => $amount,
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         // A repeated delivery inside the match window is answered exactly like a
         // first one, so a retrying gateway sees the success it expects. It is

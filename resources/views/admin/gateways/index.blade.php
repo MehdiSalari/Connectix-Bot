@@ -47,7 +47,7 @@
                     </div>
                 @endif
 
-                @if ($driver !== 'nowpayments')
+                @if (! in_array($driver, ['nowpayments', 'tetraminator', 'tetrapay'], true))
                     <div class="field">
                         <label for="currency_{{ $driver }}">واحد مبلغی که به درگاه ارسال می‌شود</label>
                         <select id="currency_{{ $driver }}" name="currency">
@@ -55,6 +55,34 @@
                             <option value="IRR" @selected(($gateway->currency ?? 'IRT') === 'IRR')>ریال (۱۰ برابر تومان)</option>
                         </select>
                     </div>
+                @endif
+
+                @if ($driver === 'tetrapay')
+                    @php $tetraConfig = json_decode((string) $gateway->config_json, true) ?: []; @endphp
+                    <div class="field">
+                        <label for="tetrapay_mode">نوع بازگشت از درگاه</label>
+                        <select id="tetrapay_mode" name="tetrapay_mode">
+                            <option value="site" @selected(old('tetrapay_mode', $tetraConfig['mode'] ?? 'site') === 'site')>بازگشت به سایت</option>
+                            <option value="bot" @selected(old('tetrapay_mode', $tetraConfig['mode'] ?? 'site') === 'bot')>بازگشت به ربات تلگرام</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="tetrapay_webhook_secret">کلید امضای وب‌هوک (اختیاری)</label>
+                        <input type="password" id="tetrapay_webhook_secret" name="tetrapay_webhook_secret" dir="ltr" autocomplete="new-password"
+                               value="{{ old('tetrapay_webhook_secret') }}" placeholder="برای حفظ کلید فعلی خالی بگذارید">
+                    </div>
+                    <div class="field">
+                        <label class="check">
+                            <input type="checkbox" name="tetrapay_send_phone" value="1" @checked(old('tetrapay_send_phone', ($tetraConfig['send_phone'] ?? '0') === '1'))>
+                            در صورت وجود، شماره موبایل مشتری به تتراپی ارسال شود
+                        </label>
+                    </div>
+                @endif
+
+                @if ($driver === 'tetraminator')
+                    <p class="muted">محدوده مبلغ این درگاه: ۵۰٬۰۰۰ تا ۱۰٬۰۰۰٬۰۰۰ تومان. واحد مبلغ در API ثابت و تومان است.</p>
+                @elseif ($driver === 'tetrapay')
+                    <p class="muted">واحد مبلغ API ریال است؛ مبلغ تومان در سمت سرور ×۱۰ می‌شود. امضای وب‌هوک اختیاری است، اما Verify سمت سرور همیشه انجام می‌شود.</p>
                 @endif
 
                 <div class="field">

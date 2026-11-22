@@ -106,12 +106,24 @@ class GatewayCallbackController
             return response($res['text'] ?? 'ok', (int) $res['http'] ?? 200)->header('Content-Type', 'text/plain; charset=utf-8');
         }
 
+        if ($gateway === 'tetrapay' && $request->isMethod('post')) {
+            $res = $service->handleTetraPayWebhook(
+                (int) $order->id,
+                $token,
+                $request->getContent(),
+                (string) $request->header('X-TetraPay-Signature', ''),
+            );
+
+            return response($res['text'] ?? 'ok', (int) ($res['http'] ?? 200))
+                ->header('Content-Type', 'text/plain; charset=utf-8');
+        }
+
         if ($gateway === 'nowpayments') {
             if ($request->query('cancel')) {
                 return $this->renderPage('fail', 'پرداخت لغو شد', 'اگر هنوز پرداخت نکرده‌اید، از ربات دوباره سفارش بدهید.');
             }
             $cur = GatewayOrder::query()->find((int) $order->id);
-            if ($cur && $cur->status === 'PAID') {
+            if ($cur && in_array($cur->status, ['PAID', 'COMPLETED'], true)) {
                 return $this->renderPage('ok', 'پرداخت تایید شد', 'سفارش شما تکمیل شد و پیام آن در ربات ارسال شده است.');
             }
 
@@ -131,11 +143,22 @@ class GatewayCallbackController
             if (! hash_equals((string) $order->authority, (string) $request->query('trans_id', ''))) {
                 return $this->renderPage('fail', 'پرداخت نامعتبر', 'اطلاعات بازگشتی از درگاه با سفارش شما مطابقت ندارد.');
             }
+        } elseif (in_array($gateway, ['tetrapay', 'tetraminator'], true)) {
+            // Return query/body fields are display-only; verification uses the
+            // provider API and the amount/reference stored on our order.
         } else {
             return $this->renderPage('fail', 'درگاه نامعتبر', 'این درگاه پشتیبانی نمی‌شود.');
         }
 
         $result = $service->verifyAndFinalize((int) $order->id);
+
+        if ($gateway === 'tetraminator' && stripos((string) $request->header('Accept', ''), 'text/html') === false) {
+            $status = (string) ($result['status'] ?? 'PENDING');
+
+            return response($status === 'PAID' ? 'ok' : strtolower($status), $status === 'PENDING' ? 202 : 200)
+                ->header('Content-Type', 'text/plain; charset=utf-8');
+        }
+
         $st = self::STATUSES[$result['status']] ?? self::STATUSES['FAILED'];
 
         return $this->renderPage($st['kind'], $st['title'], $result['message'] ?: $st['msg']);

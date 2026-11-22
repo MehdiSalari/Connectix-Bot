@@ -43,6 +43,7 @@ class AdminPanelNodeController extends Controller
             'sub_base' => '',
             'otp' => '',
             'squads' => '',
+            'group_ids' => '',
             'proxies_json' => '',
             'inbounds_json' => '',
         ] + $panel;
@@ -70,7 +71,7 @@ class AdminPanelNodeController extends Controller
         $validated = $request->validate([
             'id' => ['nullable', 'integer', 'min:0'],
             'name' => ['required', 'string', 'max:100'],
-            'type' => ['required', 'string', 'in:marzban,xui,remnawave,hiddify'],
+            'type' => ['required', 'string', 'in:marzban,xui,remnawave,hiddify,pasarguard'],
             'base_url' => ['required', 'string', 'max:500'],
             'username' => ['nullable', 'string', 'max:190'],
             'secret' => ['nullable', 'string', 'max:500'],
@@ -81,6 +82,7 @@ class AdminPanelNodeController extends Controller
             'sub_base' => ['nullable', 'string', 'max:500'],
             'otp' => ['nullable', 'string', 'max:100'],
             'squads' => ['nullable', 'string', 'max:1000'],
+            'group_ids' => ['nullable', 'string', 'max:1000'],
             'proxies_json' => ['nullable', 'string', 'max:2000'],
             'inbounds_json' => ['nullable', 'string', 'max:2000'],
         ]);

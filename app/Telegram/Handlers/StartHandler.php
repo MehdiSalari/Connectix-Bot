@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Telegram\Handlers;
 
+use App\Models\GatewayOrder;
 use App\Models\User;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeGiftService;
+use App\Services\Gateways\OnlineGatewayService;
 use App\Services\Telegram\KeyboardFactory;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
@@ -32,6 +34,7 @@ class StartHandler implements UpdateHandler
         private readonly MessageFactory $messages,
         private readonly KeyboardFactory $keyboards,
         private readonly UserStateService $state,
+        private readonly OnlineGatewayService $gateways,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -40,7 +43,9 @@ class StartHandler implements UpdateHandler
             return $update->callbackData() === '/start';
         }
 
-        return trim((string) $update->text()) === '/start';
+        $text = trim((string) $update->text());
+
+        return $text === '/start' || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-[a-f0-9]{32}$/i', $text) === 1;
     }
 
     public function handle(TelegramUpdate $update, User $user): void
@@ -48,6 +53,35 @@ class StartHandler implements UpdateHandler
         $chatId = (string) $user->chat_id;
 
         $this->state->tryClear($user);
+
+        if (preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-([a-f0-9]{32})$/i', trim((string) $update->text()), $matches) === 1) {
+            $order = GatewayOrder::query()
+                ->where('token', strtolower($matches[1]))
+                ->where('gateway', 'tetrapay')
+                ->first();
+
+            if ($order === null || (string) $order->chat_id !== $chatId) {
+                $this->telegram->sendMessage($chatId, '⛔ لینک بازگشت پرداخت معتبر نیست یا متعلق به شما نیست.');
+
+                return;
+            }
+
+            $result = $this->gateways->verifyAndFinalize((int) $order->id);
+            $rows = $result['status'] === 'PENDING'
+                ? [
+                    [['text' => '💳 | رفتن به صفحه پرداخت', 'url' => (string) $order->pay_url]],
+                    [['text' => '🔄 | بررسی دوباره', 'callback_data' => 'gw_chk:'.$order->id]],
+                    [['text' => '❌ | انصراف', 'callback_data' => 'gw_cancel:'.$order->id]],
+                ]
+                : [[['text' => '🏡 | خانه', 'callback_data' => 'main_menu']]];
+
+            $this->telegram->sendMessage($chatId, $result['message'], [
+                'parse_mode' => 'HTML',
+                'reply_markup' => json_encode(['inline_keyboard' => $rows], JSON_UNESCAPED_UNICODE),
+            ]);
+
+            return;
+        }
 
         // On /start only: send emoji message before welcome if enabled
         $emojiConfig = StartEmojiAdminService::get();

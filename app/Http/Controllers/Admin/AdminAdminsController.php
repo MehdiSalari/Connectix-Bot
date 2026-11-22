@@ -52,7 +52,7 @@ class AdminAdminsController extends Controller
             'appName' => $this->settings->appName(),
             'admins' => $admins,
             'me' => $request->user('admin'),
-            'permissions' => AdminPermissionService::availablePermissions(),
+            'permissions' => AdminPermissionService::grantablePermissions(),
             'defaults' => [
                 AdminRole::Admin->value => AdminPermissionService::defaultPermissions(AdminRole::Admin),
                 AdminRole::Editor->value => AdminPermissionService::defaultPermissions(AdminRole::Editor),
@@ -75,7 +75,7 @@ class AdminAdminsController extends Controller
             'role' => ['required', Rule::in([AdminRole::Admin->value, AdminRole::Editor->value])],
             'chat_id' => ['nullable', 'regex:/^\d+$/'],
             'permissions' => ['array'],
-            'permissions.*' => [Rule::in(array_keys(AdminPermissionService::availablePermissions()))],
+            'permissions.*' => [Rule::in(array_keys(AdminPermissionService::grantablePermissions()))],
         ]);
 
         $granted = $this->grantedKeys($data['permissions'] ?? [], $data['role']);
@@ -129,7 +129,7 @@ class AdminAdminsController extends Controller
     {
         $data = $request->validate([
             'permissions' => ['array'],
-            'permissions.*' => [Rule::in(array_keys(AdminPermissionService::availablePermissions()))],
+            'permissions.*' => [Rule::in(array_keys(AdminPermissionService::grantablePermissions()))],
             'role' => ['nullable', Rule::in([AdminRole::Admin->value, AdminRole::Editor->value])],
         ]);
 
@@ -191,12 +191,12 @@ class AdminAdminsController extends Controller
     {
         $clean = array_values(array_intersect(
             array_map('strval', $posted),
-            array_keys(AdminPermissionService::availablePermissions()),
+            array_keys(AdminPermissionService::grantablePermissions()),
         ));
 
-        // The reserved section never rides in through a posted list — it is
-        // what this page itself controls, the fork's SUPER_ONLY rule.
-        $clean = array_values(array_diff($clean, ['admins']));
+        // The reserved sections never ride in through a posted list — they
+        // are controlled by the installer's primary account.
+        $clean = array_values(array_diff($clean, ['admins', 'gateways']));
 
         if ($clean === []) {
             return null;

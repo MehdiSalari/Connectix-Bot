@@ -123,6 +123,7 @@ class AppearanceTest extends TestCase
             'token' => 'panel-token-b',
             'chat_id' => '11',
             'role' => AdminRole::Editor,
+            'permissions' => json_encode(['dashboard', 'appearance']),
         ]);
 
         $this->actingAs($editor, 'admin')

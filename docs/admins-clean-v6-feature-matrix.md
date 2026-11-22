@@ -1,0 +1,73 @@
+# admins-clean-v6 Feature Parity Matrix
+
+**Source:** `.audit/admins-clean-v6/` (197 extracted files: 158 PHP, 2 SQL, 2 JS, 35 other). The original uploaded `admins-clean-v6.zip` is not currently available at the native workspace path; the extracted tree is the read-only source used for this audit. The separately uploaded v8 archive is not substituted for v6.
+
+**Target:** Laravel 13, branch `laravel-rewrite`.
+
+**Status rules:**
+
+- **Complete:** end-to-end behavior, persistence, authorization, error handling and regression tests are present.
+- **Partial:** some setup/UI/schema or adjacent behavior exists, but at least one source behavior or required test is missing.
+- **Missing:** no equivalent end-to-end implementation was found.
+- **Unverified:** requires live provider/panel or MySQL concurrency evidence; not assumed complete from SQLite tests.
+
+This matrix records source-to-target behavior, not just similarly named classes. It is updated as each feature group is audited.
+
+## 1. Panel and plan lifecycle
+
+| Capability | Legacy evidence | Laravel evidence | Status | Gaps / acceptance tests |
+|---|---|---|---|---|
+| Panel configuration | `services/PanelService.php`; `panels/index.php`; `services/panels/PanelDriver.php` | `app/Services/Panels/PanelNodeService.php`; `AdminPanelNodeController`; `routes/web.php`; panel schema migration | Partial | CRUD, secret encryption, connection probe and inbound listing exist. Driver contract only has `testConnection/listInbounds`; remote create/get/renew/delete/enable/reset/limit/revoke lifecycle is absent. Add contract tests for every driver and operation. |
+| PasarGuard | `services/panels/PasarguardDriver.php` | `PasarGuardDriver`; `PanelNodeService::TYPES` and driver factory; panel `extra.group_ids` | Partial | Password and API-key authentication, connection probe and enabled-group discovery are implemented with HTTP fakes. Still missing lifecycle contract and remote create/get/renew/delete/enable/reset/limit/revoke integration. HWID/device-limit remains unsupported and must be explicit. Existing tests cover both auth modes and API-key fallback; add lifecycle and group-selection tests when the contract is ported. |
+| Sold-client panel deletion guard | `PanelService::deletePanel()` checks local plans, sold client IDs and bundle references | `PanelNodeService::deletePanel()` now checks `local_plans` and `clients.id LIKE P{panelId}_%` | Partial | Sold/attached client guard was added and `AdminPanelNodesTest` passes 11 tests. `plan_panels/bundle_members` guards remain until bundle schema exists. |
+| Multi-panel plan mapping | `PanelService.php`; `plan_panels` with panel order/labels | `LocalPlan.panel_id` only; no `plan_panels` table | Missing | Support main/additional panels, ordered labels, active-panel validation and duplicate prevention. Test plan visibility and provisioning against each mapped panel. |
+| Bundles | `services/BundleService.php`; `bundles/index.php`; `cron/bundles_cron.php`; `AutoTick.php` | No Bundle model/service/migration/controller/view/route/handler/schedule | Missing | `bundles`, `bundle_members`, `BN{id}`, lifecycle orchestration, pooled traffic, limits, retry/backoff, merged subscription token/slug, member add/remove and cron sync all absent. Test partial panel failure, retries, aggregate usage and ownership. |
+| Extra Traffic | `services/ExtraTrafficService.php`; `extras/index.php` | No ExtraTraffic service/settings/order/handler/route | Missing | Legacy has `xtra_on/xtra_packs`, up to eight packages, wallet debit/ledger and application to single-panel or bundle clients. Test eligibility, package validation, atomic debit, idempotency, provider failure/refund and bundle distribution. |
+| Connectix Plan Builder | `services/ConnectixPlanBuilder.php`; caller `services/CustomPlanService.php` | `CustomPlanConfigService`, `PlanService`, `ConnectixService` | Partial | Laravel has custom-plan settings and read-only plan catalog, but not dynamic seller-plan creation/reuse, period selection, lock/cache/map, createdIds filtering or timeout recovery. Test exact traffic/duration matching, race, reuse and hiding generated plans. |
+
+## 2. Bot, WebApp and operations
+
+| Capability | Legacy evidence | Laravel evidence | Status | Gaps / acceptance tests |
+|---|---|---|---|---|
+| QR subscription/client | `services/QrCodeService.php`; `functions.php` `sendSubscriptionQr/sendClientQr` and account callbacks | No QR service/handler/route/test found | Missing | Generate QR locally from exact subscription URL, verify decode round-trip and length boundary, and test Telegram send failure. |
+| PostConfig | `services/PostConfigService.php`; `features/index.php`; purchase/renew/test callers in `functions.php` | No PostConfig settings/service/renderer/caller | Missing | Add context-specific optional post-delivery text/buttons, safe placeholders/HTML escaping, sample send and non-blocking failure tests. |
+| Glass Buttons | `services/GlassButtons.php`; callers in ChannelPost/PostConfig/guides | `ButtonColorService`, `BotButtonService`, `KeyboardFactory`, `AdminBotButtonController` | Partial | Main-menu dynamic keyboard styles/custom emoji exist; generic inline URL-row editor/renderer for channel posts, PostConfig and guides is absent. Test URL sanitization, row limits, styles, custom emoji and Bot API fallback. |
+| Premium Emoji assignment/import | `services/EmojiAssignService.php`; `services/EmojiPackImportService.php`; `emojis/api.php`; `bot.php` | `EmojiService`, `AdminBotEmojiController`, emoji routes/migrations | Partial | CRUD/manual import/favorite exist. Bot-driven assignment, premium-emoji inbox polling, Telegram `getCustomEmojiStickers/getStickerSet`, pack fetch and begin/cancel/preview/apply/clear APIs are absent. |
+| Ticket attachments | `services/TicketService.php`; `bot.php`; `tickets/attachment.php` | `TicketService` attachment string field; `TicketHandler` text/callback flow; ticket schema | Partial | No photo/voice/document ingestion, relay, authenticated stream/download route or media tests. Test ownership/admin access, large files, MIME/path traversal and expired Telegram file handling. |
+| WebApp authentication | `services/WebAppAuth.php`; callers `api/client_details.php`, `api/delete_plan.php`, `users/profile.php` | WebApp URL/theme settings and keyboard only | Missing | No initData HMAC/age/same-origin/admin permission/client ownership validator or API route. Test valid/altered signatures, expiry/future timestamp, guessed chat_id, cross-user client access and CSRF/Origin. |
+| Channel posts | `services/ChannelPostService.php`; `channelpost/index.php` | No channel-post service/controller/view/route/history | Missing | Text/photo, silent/protect/no-preview/pin, buttons, preview, rights validation and history are absent. Broadcast-to-users is not equivalent. |
+| Public Sales Channel | `services/PublicSalesChannelService.php`; UI in `gateways/index.php` | Gateway config/payment only | Missing | No public channel settings, test send, slot masks or announcements after purchase/renew. Test PII masking, disabled mode and Telegram failure. |
+| Database backup | `services/DbBackupService.php`; `backup/download.php`; `cron/db_backup_cron.php` | `DbBackupAdminService`; admin feature page; scheduled DB backup | Partial | DB dump/schedule/send exists. Full legacy retention/streaming/retry behavior and restore round-trip are not present. |
+| Files/config/assets backup | `services/FilesBackupService.php`; `backup/files_download.php` | No equivalent service/route/test | Missing | Add allowlist ZIP with hash manifest; exclude `.env`, tokens, cache and sensitive runtime files; test missing assets, archive failures and access control. |
+| Database/file restore | `services/DbRestoreService.php`; `backup/restore.php` | No restore service/controller/route/command | Missing | No SQL/ZIP analysis, selected-object preview, re-auth/2FA, pre-restore snapshot or automatic rollback. Test unsafe SQL/zip-bomb, traversal, rollback byte-equivalence and expired approval token. |
+| Health Monitor | `services/HealthMonitorService.php`; UI `gateways/index.php`; called by AutoTick | Setup liveness endpoint only | Missing | No dependency/panel/provider monitor, cooldown/deduplicated alerts or recovery notices. Test unavailable dependencies and secret redaction. |
+| FloodGuard | `services/FloodGuard.php`; `features/index.php`; invoked for bot updates | Broadcast 429 retry/backoff only | Partial | No inbound per-chat sliding window for messages/callbacks, block duration, admin exemption or update cleanup. Test concurrency, disabled mode and callback response. |
+| Cron Monitor | `services/CronMonitor.php`; `cronstatus/index.php` | Scheduler and `CronWiringTest` only | Missing | No begin/note/fail/ok/heartbeat/stale/never-run dashboard or last-error history. |
+| AutoTick | `services/AutoTick.php`; `bot.php` and panel activity hooks | Scheduled jobs only | Partial | No once-after-response runner/reentrancy/interval dispatch. Some due work is scheduled; event-driven AutoTick behavior and isolated failures are absent. |
+| Scheduled cron parity | `cron/broadcast_cron.php`, `check_notifications.php`, `winback_cron.php`, `db_backup_cron.php`, `crypto_cron.php`, `bundles_cron.php` | `routes/console.php` schedules notifications, winback and DB backup; other maintenance/sync commands | Partial | No scheduled broadcast resume/executor, crypto polling/expiry or bundle sync. Test atomic claims, stale resume, retry, overlap locks and failures. |
+
+## 3. Financial, gift and lifecycle flows
+
+The panel, financial/gift and Bot/Ops source groups have now received separate read-only audits. The current confirmed high-risk issue is recorded in `admins-clean-v6-port-checklist.md` P1.2: Connectix create/add-plan has no verified idempotency-key contract, so an ambiguous timeout after remote success cannot safely be retried automatically. Wallet debit/credit now enforce balance and ledger invariants under row locks; external panel provisioning remains a separate saga boundary.
+
+| Capability | Legacy evidence | Laravel evidence | Status | Gaps / acceptance tests |
+|---|---|---|---|---|
+| Wallet/SMS/gateway core | `functions.php` wallet/SMS/payment helpers; `bank/sms.php`; `pay/callback.php`; gateway services | `WalletService`, `DepositService`, `SmsPaymentService`, `ReceiptService`, `OnlineGatewayService`, gateway controllers; `sms_payment_dedupes` migration | Partial / Unverified | Wallet debits now enforce the non-negative invariant under row lock; SMS webhook replay uses a unique fingerprint key with five-minute TTL; receipt matching is atomic. SQLite does not prove MySQL row-lock concurrency. Provisioning idempotency/outbox/manual-review remains open. |
+| Auto-renew | `services/AutoRenewService.php`; UI `extras/index.php`; AutoTick due work | No equivalent service/settings/handler/cron found | Missing | Legacy toggle, expiry/traffic eligibility, lock, wallet debit, renew and failure refund absent. Test opt-in, low balance, stale service, repeated tick, failure refund and disable. |
+| Extra Traffic | `services/ExtraTrafficService.php`; `extras/index.php` | No service/order model/table/migration/route/admin UI/bot handler | Missing | Legacy packages/pricing, single-panel/BN eligibility, wallet debit, limit increase, failure refund and order stats absent. |
+| Gift cards/redeem | `services/GiftService.php`; `gifts/index.php` | No Gift Card model/table/migration/service/controller/routes/admin UI/tests; `WelcomeGiftService` only grants /start credit | Missing | Legacy Wallet purchase, admin mint/list/message/cancel/refund, deep-link redeem, expiry, rate limit and receiver provisioning absent. Test single-use/race, expiry, ownership, failed provision release and refund idempotency. |
+| Wallet | `functions.php` wallet helpers | `WalletService`, `DepositService`, wallet ledger models/routes | Mostly ported / Unverified | Wallet ledger/deposit credit are transactional. Admin debit now enforces non-negative balance under `lockForUpdate`; service and route tests cover no-overdraft/no-ledger. MySQL concurrency still unverified. |
+| Card receipts/SMS | `functions.php` `payment/smsPayment`; `bank/sms.php` | `PaymentService`, `ReceiptService`, `SmsPaymentService`, `BankSmsController` | Partial / Unverified | Receipt matching and SMS claim are atomic. Replay suppression now uses unique expiring fingerprint key (`sms_payment_dedupes`); SQLite tests cover sequential duplicate/expiry, but MySQL concurrent webhook proof remains. |
+| Online gateways | `services/OnlineGatewayService.php`; `services/CryptoPayService.php`; `pay/callback.php`; `tools/nobitex_relay.php` | `OnlineGatewayService`, `CryptoPayService`, `RateService`, provider config/controller | Partial / Unverified | Five providers (ZarinPal, NextPay, NOWPayments, TetraMinator, TetraPay) exist; live contracts/timeouts/late callback and MySQL concurrency remain unverified. |
+| Gateway reports | `services/GatewayReportService.php`; `gateways/index.php`; `gateway-orders/index.php`; AutoTick report job | `AdminGatewayController`, `GatewayOrder`; no aggregate report service/settings/scheduler | Missing | Daily provider/wallet totals, manual report send, private channel announcement and scheduled report tests absent. |
+
+## 4. Source inventory coverage
+
+The extracted source contains root bot/runtime files (`app.php`, `bot.php`, `functions.php`, `index.php`, `layout.php`, auth/security files), admin pages (`admins`, `dashboard`, `appearance`, `panels`, `bundles`, `gifts`, `gateways`, `backup`, `transactions`, `users`, `tickets`, `emojis`, `localservices`, `broadcast`, `channelpost`, `features`, `cronstatus`), service classes (including panel drivers, backup/restore, WebApp, QR, AutoTick and FloodGuard), six cron scripts, two SQL files and two JS files. The matrix covers all identified service/UI/cron areas; any additional behavior discovered during implementation must be appended with source and target evidence.
+
+## 5. Verification snapshot
+
+- Full suite: `852 passed`, `3627 assertions` (2026-11-22). `AdminPanelNodesTest` passed 11 tests after adding the sold-client deletion guard; `WalletServiceTest` passed 9 tests; `BankSmsTest` passed 24 tests; `FeatureSchemaTest` passed 15 tests / 93 assertions.
+- `vendor/bin/pint --test` and `git diff --check` passed after the latest focused change.
+- `composer audit --locked`: 8 advisories across 5 packages. Packagist timed out during a dry-run update resolution; no dependency or lockfile update was applied.
+- PHPUnit uses in-memory SQLite. No real MySQL concurrency, live provider or live panel tests were performed.

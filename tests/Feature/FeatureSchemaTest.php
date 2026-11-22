@@ -43,7 +43,7 @@ class FeatureSchemaTest extends TestCase
         foreach ([
             'resellers', 'reseller_requests', 'reseller_referrals',
             'reseller_commissions', 'reseller_payouts', 'payment_cards',
-            'flash_sales', 'transactions_audit_log',
+            'flash_sales', 'transactions_audit_log', 'sms_payment_dedupes',
         ] as $table) {
             $this->assertHasTable($table);
         }
@@ -77,6 +77,23 @@ class FeatureSchemaTest extends TestCase
     {
         foreach (['payment_gateways', 'gateway_orders', 'crypto_payments', 'crypto_hashes'] as $table) {
             $this->assertHasTable($table);
+        }
+    }
+
+    public function test_admins_clean_v6_additive_migrations_keep_existing_columns_on_rollback(): void
+    {
+        $gatewayMigration = require database_path('migrations/2026_11_22_000001_add_gateway_provider_metadata.php');
+        $telegramMigration = require database_path('migrations/2026_11_22_000002_add_retry_state_to_telegram_updates.php');
+
+        $gatewayMigration->down();
+        $telegramMigration->down();
+
+        foreach (['extra_url', 'payable_toman', 'gateway_expires_at'] as $column) {
+            $this->assertTrue(Schema::hasColumn('gateway_orders', $column));
+        }
+
+        foreach (['status', 'attempts', 'processed_at', 'failed_at', 'last_error'] as $column) {
+            $this->assertTrue(Schema::hasColumn('telegram_updates', $column));
         }
     }
 

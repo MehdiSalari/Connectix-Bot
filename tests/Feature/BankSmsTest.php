@@ -19,6 +19,7 @@ use App\Telegram\Handlers\PurchaseHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -51,8 +52,11 @@ class BankSmsTest extends TestCase
             'connectix_bot.card.number' => '6037-9999-0000-0000',
             'connectix_bot.card.name' => 'Acme Corp',
             'connectix_bot.bank.bot_notice' => true,
+            'connectix_bot.bank.secret' => 'test-bank-sms-secret',
             'connectix_bot.wallet.minimum_deposit' => 10000,
         ]);
+
+        $this->withHeader('X-Bank-Sms-Secret', 'test-bank-sms-secret');
 
         Http::preventStrayRequests();
     }
@@ -102,8 +106,24 @@ class BankSmsTest extends TestCase
         $this->postJson('/bank/sms', $payload)->assertStatus(202);
 
         $this->assertSame(1, SmsPayment::query()->count());
+        $this->assertSame(1, DB::table('sms_payment_dedupes')->count());
 
         // Still exactly one candidate, so an order for 10,000 can claim it.
+        $this->assertNotNull(app(SmsPaymentService::class)->claim(10000));
+    }
+
+    public function test_a_bank_sms_fingerprint_can_be_used_again_after_the_match_window_expires(): void
+    {
+        $this->setBank('blu');
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true], 200)]);
+        $payload = ['msg' => 'بلو بانک | واریز 100,000 ریال | از سوی علی'];
+
+        $this->postJson('/bank/sms', $payload)->assertStatus(202);
+        $this->travel(6)->minutes();
+        $this->postJson('/bank/sms', $payload)->assertStatus(202);
+
+        $this->assertSame(1, SmsPayment::query()->count());
+        $this->assertSame(1, DB::table('sms_payment_dedupes')->count());
         $this->assertNotNull(app(SmsPaymentService::class)->claim(10000));
     }
 
@@ -121,6 +141,52 @@ class BankSmsTest extends TestCase
         $this->postJson('/bank/sms', [])->assertStatus(400)->assertJson([
             'message' => 'Missing required field [msg]',
         ]);
+
+        $this->assertSame(0, SmsPayment::query()->count());
+    }
+
+    public function test_the_webhook_fails_closed_when_its_secret_is_not_configured(): void
+    {
+        $this->setBank('blu');
+        config(['connectix_bot.bank.secret' => '']);
+
+        $this->postJson('/bank/sms', ['msg' => '100,000 ریال'])->assertStatus(503)->assertJson([
+            'message' => 'Bank SMS webhook authentication is not configured',
+        ]);
+
+        $this->assertSame(0, SmsPayment::query()->count());
+    }
+
+    public function test_the_webhook_rejects_a_missing_or_incorrect_secret(): void
+    {
+        $this->setBank('blu');
+
+        $this->withoutHeader('X-Bank-Sms-Secret')
+            ->postJson('/bank/sms', ['msg' => '100,000 ریال'])
+            ->assertStatus(403);
+
+        $this->withHeader('X-Bank-Sms-Secret', 'wrong-secret')
+            ->postJson('/bank/sms', ['msg' => '100,000 ریال'])
+            ->assertStatus(403);
+
+        $this->assertSame(0, SmsPayment::query()->count());
+    }
+
+    public function test_the_webhook_rejects_oversized_bodies_and_messages(): void
+    {
+        $this->setBank('blu');
+
+        $this->call(
+            'POST',
+            '/bank/sms',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            str_repeat('x', 65537),
+        )->assertStatus(413);
+
+        $this->postJson('/bank/sms', ['msg' => str_repeat('x', 2001)])->assertStatus(413);
 
         $this->assertSame(0, SmsPayment::query()->count());
     }
@@ -257,6 +323,25 @@ class BankSmsTest extends TestCase
         $this->assertFalse($service->link($sms, 8, SmsPaymentType::Buy));
     }
 
+    public function test_claim_and_link_reserves_a_deposit_in_one_operation(): void
+    {
+        $this->setBank('blu');
+
+        $service = $this->app->make(SmsPaymentService::class);
+        $service->record('واریز یکتا 100,000 ریال', 10000, 'blu');
+
+        $claimed = $service->claimAndLink(10000, 71, SmsPaymentType::Buy);
+
+        $this->assertNotNull($claimed);
+        $this->assertSame('71', $claimed->payment_id);
+        $this->assertSame(SmsPaymentType::Buy, $claimed->payment_type);
+        $this->assertNull($service->claimAndLink(10000, 72, SmsPaymentType::Buy));
+        $this->assertDatabaseHas('sms_payments', [
+            'id' => $claimed->id,
+            'payment_id' => '71',
+        ]);
+    }
+
     public function test_prune_deletes_only_unmatched_expired_deposits(): void
     {
         $this->setBank('blu');
@@ -375,6 +460,94 @@ class BankSmsTest extends TestCase
         );
 
         $this->assertNull($this->app->make(UserStateService::class)->get($user));
+    }
+
+    public function test_a_bank_sms_arriving_after_a_card_receipt_settles_the_waiting_purchase(): void
+    {
+        $this->setBank('blu');
+
+        $user = $this->makeUser();
+        $this->fakePanel();
+        $this->startCardPurchase($user);
+        $this->app->make(PaymentHandler::class)->handle($this->photo(), $user);
+
+        $payment = Payment::query()->firstOrFail();
+        $this->assertSame(PaymentStatus::Pending, $payment->is_paid);
+
+        $this->postJson('/bank/sms', [
+            'msg' => 'بلو بانک | واریز 1,200,000 ریال | رسید قبل از پیامک',
+        ])->assertStatus(202);
+
+        $payment->refresh();
+        $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
+        $this->assertDatabaseHas('sms_payments', [
+            'amount' => 120000,
+            'payment_id' => (string) $payment->id,
+            'payment_type' => 'buy',
+        ]);
+        $this->assertStringContainsString('اکانت شما با موفقیت ایجاد شد.', implode("\n", $this->sentMessages()));
+    }
+
+    public function test_a_bank_sms_arriving_after_a_wallet_receipt_credits_the_waiting_top_up(): void
+    {
+        $this->setBank('blu');
+
+        $user = $this->makeUser();
+        $this->fakePanel();
+        $wallet = $this->app->make(WalletService::class)->create((string) $user->chat_id, 0);
+        $state = $this->app->make(UserStateService::class);
+        $state->startWalletIncrease($user);
+        $this->app->make(PaymentHandler::class)->handle($this->text('50000'), $user);
+        $this->app->make(PaymentHandler::class)->handle($this->photo(), $user);
+
+        $transaction = WalletTransaction::query()->firstOrFail();
+        $this->assertSame(WalletTransactionStatus::Pending, $transaction->status);
+
+        $this->postJson('/bank/sms', [
+            'msg' => 'بلو بانک | واریز 500,000 ریال | رسید قبل از پیامک',
+        ])->assertStatus(202);
+
+        $transaction->refresh();
+        $wallet->refresh();
+        $this->assertSame(WalletTransactionStatus::Success, $transaction->status);
+        $this->assertSame(50000, $wallet->balanceAmount());
+        $this->assertDatabaseHas('sms_payments', [
+            'amount' => 50000,
+            'payment_id' => (string) $transaction->id,
+            'payment_type' => 'wallet',
+        ]);
+    }
+
+    public function test_a_bank_sms_does_not_guess_between_a_purchase_and_wallet_top_up_of_the_same_amount(): void
+    {
+        $this->setBank('blu');
+
+        $user = $this->makeUser();
+        $this->fakePanel();
+        $this->startCardPurchase($user);
+        $this->app->make(PaymentHandler::class)->handle($this->photo(), $user);
+
+        $wallet = $this->app->make(WalletService::class)->create('556', 0);
+        $walletUser = User::query()->create([
+            'chat_id' => '556',
+            'telegram_id' => '556',
+            'name' => 'Sara',
+        ]);
+        $this->app->make(UserStateService::class)->startWalletIncrease($walletUser);
+        $this->app->make(PaymentHandler::class)->handle($this->text('120000'), $walletUser);
+        $this->app->make(PaymentHandler::class)->handle($this->photo('AgAC-wallet'), $walletUser);
+
+        $this->postJson('/bank/sms', [
+            'msg' => 'بلو بانک | واریز 1,200,000 ریال | مبلغ مبهم',
+        ])->assertStatus(202);
+
+        $this->assertSame(PaymentStatus::Pending, Payment::query()->firstOrFail()->is_paid);
+        $this->assertSame(WalletTransactionStatus::Pending, WalletTransaction::query()->firstOrFail()->status);
+        $this->assertDatabaseHas('sms_payments', [
+            'amount' => 120000,
+            'payment_id' => null,
+        ]);
+        $this->assertSame(0, $wallet->fresh()->balanceAmount());
     }
 
     // -----------------------------------------------------------------

@@ -376,12 +376,18 @@ class SetupWizardController extends Controller
 
         $admin = Admin::query()->where('email', $data['email'])->first();
 
+        $primaryExists = Admin::query()->where('is_primary', true)->exists();
+
         $values = [
             'password' => (string) $data['password'],
             'token' => $panelToken,
             'chat_id' => $chatId,
             'role' => (string) ($data['role'] ?? AdminRole::Admin->value),
         ];
+
+        if (! $primaryExists || (bool) $admin?->is_primary) {
+            $values['is_primary'] = true;
+        }
 
         if ($admin instanceof Admin) {
             $admin->fill($values)->save();
