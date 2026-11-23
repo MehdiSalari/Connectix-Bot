@@ -323,6 +323,7 @@ class PanelNodeService
                 'group_name' => $plan->group_name,
                 'is_free' => (bool) $plan->is_free,
                 'is_active' => (bool) $plan->is_active,
+                'is_custom' => (bool) $plan->is_custom,
                 'sort_order' => $plan->sort_order,
                 'panel_name' => $plan->getAttribute('panel_name'),
                 'panel_type' => $plan->getAttribute('panel_type'),

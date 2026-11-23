@@ -132,7 +132,7 @@ class ClientProvisioner
                     }
                     $plan = $resolved['plan'];
                 } else {
-                    $plan = $this->plans->findSellableById((string) $payment->plan_id);
+                    $plan = $this->plans->findByIdForExistingOrder((string) $payment->plan_id);
                 }
             } catch (\Throwable $e) {
                 $updated = $this->payments->failProvisioning((int) $payment->id, $e->getMessage(), ambiguous: false);
@@ -555,7 +555,7 @@ class ClientProvisioner
             return (string) ($this->plans->parsePlanTitle((string) $plans[0]['name'])['text'] ?? '');
         }
 
-        $plan = $this->plans->findSellableById((string) $payment->plan_id);
+        $plan = $this->plans->findByIdForExistingOrder((string) $payment->plan_id);
 
         if ($plan !== null) {
             return (string) ($this->plans->parsePlanTitle((string) ($plan['title'] ?? ''))['text'] ?? '');

@@ -32,6 +32,7 @@ class LocalPlan extends Model
             'panel_id' => 'integer',
             'is_free' => 'boolean',
             'is_active' => 'boolean',
+            'is_custom' => 'boolean',
             'sort_order' => 'integer',
             'created_at' => 'datetime',
         ];

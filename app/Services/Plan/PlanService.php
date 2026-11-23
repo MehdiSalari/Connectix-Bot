@@ -147,6 +147,52 @@ class PlanService
         return $plans;
     }
 
+    /** Plans that can fulfil existing payments and renewals, including hidden generated local plans. */
+    public function allPlansForExistingOrders(): array
+    {
+        $plans = $this->allPlans();
+        $known = array_fill_keys(array_map(static fn (array $plan): string => (string) ($plan['id'] ?? ''), $plans), true);
+
+        // Builder-created Connectix plans are also hidden from allPlans().
+        // Re-add them only to the internal lookup used for existing orders.
+        try {
+            if (Schema::hasTable('custom_plan_plan_registry')) {
+                $builderIds = CustomPlanPlan::query()
+                    ->where('created_by_builder', true)
+                    ->where('status', 'ready')
+                    ->whereNotNull('seller_plan_id')
+                    ->pluck('seller_plan_id')
+                    ->map(static fn ($id): string => (string) $id)
+                    ->all();
+                $hidden = array_fill_keys($builderIds, true);
+
+                if ($hidden !== []) {
+                    foreach ((array) ($this->payload()['seller_plan_group'] ?? []) as $group) {
+                        foreach ((array) ($group['seller_plans'] ?? []) as $plan) {
+                            $id = (string) ($plan['id'] ?? '');
+                            if (isset($hidden[$id]) && ! isset($known[$id])) {
+                                $plans[] = $plan;
+                                $known[$id] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $exception) {
+            Log::warning('Builder-created plans could not be restored for existing-order lookup.', [
+                'error' => $exception->getMessage(),
+            ]);
+        }
+
+        foreach (($this->localPanels ?? new LocalPanelAccountService(new PanelNodeService))->allPlans() as $plan) {
+            if (! isset($known[(string) ($plan['id'] ?? '')])) {
+                $plans[] = $plan;
+            }
+        }
+
+        return $plans;
+    }
+
     /**
      * Plans of a group, filtered to the ones the bot is allowed to sell.
      *
@@ -283,6 +329,18 @@ class PlanService
         return null;
     }
 
+    /** Resolve an existing account's current plan title, including hidden custom plans. */
+    public function findByTitleForExistingOrder(string $title): ?array
+    {
+        foreach ($this->allPlansForExistingOrders() as $plan) {
+            if (($plan['title'] ?? null) === $title) {
+                return $plan;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * Find a sellable plan by id, used when settling a payment.
      *
@@ -291,6 +349,18 @@ class PlanService
     public function findSellableById(string $planId): ?array
     {
         foreach ($this->sellablePlans() as $plan) {
+            if ((string) ($plan['id'] ?? '') === $planId) {
+                return $plan;
+            }
+        }
+
+        return null;
+    }
+
+    /** Resolve an existing order's plan even when it is hidden from new sales. */
+    public function findByIdForExistingOrder(string $planId): ?array
+    {
+        foreach ($this->allPlansForExistingOrders() as $plan) {
             if ((string) ($plan['id'] ?? '') === $planId) {
                 return $plan;
             }

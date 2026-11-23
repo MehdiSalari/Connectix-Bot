@@ -6,18 +6,23 @@ namespace Tests\Feature;
 
 use App\Enums\PaymentMethod;
 use App\Enums\PaymentStatus;
+use App\Models\CustomPlanPlan;
 use App\Models\CustomPlanSetting;
 use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\User;
+use App\Models\Wallet;
 use App\Services\Connectix\ConnectixPlanBuilder;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Payment\PaymentService;
 use App\Services\Payment\ReceiptService;
+use App\Services\Plan\PlanService;
 use App\Services\Purchase\ClientProvisioner;
 use App\Services\Purchase\CustomPlanProvisioningService;
 use App\Services\Shop\CustomPlanBotService;
 use App\Services\User\UserStateService;
+use App\Services\Wallet\WalletService;
+use App\Telegram\Handlers\AdminHandler;
 use App\Telegram\Handlers\CustomPlanHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Database\Schema\Blueprint;
@@ -291,6 +296,144 @@ class CustomPlanBotTest extends TestCase
         $this->assertSame(30, (int) $paymentRow->custom_days);
     }
 
+    public function test_wallet_debit_rolls_back_when_the_custom_payment_row_cannot_be_created(): void
+    {
+        $this->createCustomPlanSettings();
+        $user = $this->makeUser('1007', 'Wallet buyer');
+        Wallet::query()->create(['chat_id' => $user->chat_id, 'balance' => '100000']);
+        app(UserStateService::class)->set($user, [
+            'action' => 'custom_plan_confirm',
+            'custom_plan' => true,
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'final_price' => 80000,
+        ]);
+        $this->mock(PaymentService::class)
+            ->shouldReceive('create')
+            ->once()
+            ->andReturn(null);
+
+        $update = TelegramUpdate::fromArray([
+            'callback_query' => [
+                'id' => 'custom-wallet-fail',
+                'data' => 'customplan_wallet',
+                'message' => ['chat' => ['id' => 1007], 'message_id' => 127, 'text' => 'test'],
+                'from' => ['id' => 1007],
+            ],
+        ]);
+        app(CustomPlanHandler::class)->handle($update, $user);
+
+        $this->assertSame(100000, app(WalletService::class)->balance($user->chat_id));
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertDatabaseCount('wallet_transactions', 0);
+        $this->assertNull(app(UserStateService::class)->get($user)['payment_id'] ?? null);
+    }
+
+    public function test_admin_acceptance_queues_custom_delivery_and_manual_take_sends_the_account_once(): void
+    {
+        $this->createCustomPlanSettings();
+        $buyer = $this->makeUser('1008', 'Manual delivery buyer');
+        $admin = $this->makeUser('123', 'Admin');
+        $payment = app(ReceiptService::class)->submitPurchase($buyer, [
+            'action' => UserStateService::ACTION_PAY,
+            'custom_plan' => true,
+            'pay' => PaymentMethod::Card->value,
+            'acc' => 'new',
+            'plan' => 'custom',
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'final_price' => 80000,
+        ], 'manual-delivery-receipt-file');
+        $this->assertNotNull($payment);
+
+        app(AdminHandler::class)->handle(TelegramUpdate::fromArray([
+            'callback_query' => [
+                'id' => 'custom-accept',
+                'data' => 'payment_accept:'.$payment->id,
+                'message' => ['chat' => ['id' => 123], 'message_id' => 128, 'caption' => 'receipt'],
+                'from' => ['id' => 123],
+            ],
+        ]), $admin);
+
+        $payment->refresh();
+        $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_DELIVERY, $payment->provisioning_status);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === '123'
+            && str_contains((string) $request['reply_markup'], 'customplan_take:'.$payment->id));
+
+        $handler = app(CustomPlanHandler::class);
+        $handler->handle(TelegramUpdate::fromArray([
+            'callback_query' => [
+                'id' => 'custom-take',
+                'data' => 'customplan_take:'.$payment->id,
+                'message' => ['chat' => ['id' => 123], 'message_id' => 129, 'text' => 'manual delivery'],
+                'from' => ['id' => 123],
+            ],
+        ]), $admin);
+        $this->assertSame('send_custom_account', app(UserStateService::class)->get($admin)['action'] ?? null);
+
+        $handler->handle(TelegramUpdate::fromArray([
+            'message' => [
+                'chat' => ['id' => 123, 'type' => 'private'],
+                'from' => ['id' => 123],
+                'text' => "username: vpn-user\nsubscription: https://vpn.example/sub/one",
+            ],
+        ]), $admin);
+
+        $payment->refresh();
+        $this->assertSame(Payment::PROVISIONING_COMPLETED, $payment->provisioning_status);
+        $this->assertStringStartsWith('manual:', (string) $payment->delivered_service_info);
+        $buyerMessages = Http::recorded()->filter(fn ($pair): bool => str_contains($pair[0]->url(), '/sendMessage')
+            && (string) $pair[0]['chat_id'] === $buyer->chat_id
+            && str_contains((string) $pair[0]['text'], 'vpn-user'));
+        $this->assertCount(1, $buyerMessages);
+
+        $handler->handle(TelegramUpdate::fromArray([
+            'callback_query' => [
+                'id' => 'custom-take-again',
+                'data' => 'customplan_take:'.$payment->id,
+                'message' => ['chat' => ['id' => 123], 'message_id' => 130, 'text' => 'manual delivery'],
+                'from' => ['id' => 123],
+            ],
+        ]), $admin);
+        $this->assertCount(1, Http::recorded()->filter(fn ($pair): bool => str_contains($pair[0]->url(), '/sendMessage')
+            && (string) $pair[0]['chat_id'] === $buyer->chat_id
+            && str_contains((string) $pair[0]['text'], 'vpn-user')));
+    }
+
+    public function test_admin_rejection_closes_a_custom_card_payment_and_notifies_the_buyer(): void
+    {
+        $this->createCustomPlanSettings();
+        $buyer = $this->makeUser('1009', 'Rejected buyer');
+        $admin = $this->makeUser('123', 'Admin');
+        $payment = app(PaymentService::class)->create(
+            chatId: $buyer->chat_id,
+            clientId: Payment::NEW_CLIENT,
+            planId: 'custom',
+            price: '56000',
+            method: PaymentMethod::Card,
+            status: PaymentStatus::Pending,
+        );
+        $payment->forceFill(['custom_gb' => 10, 'custom_days' => 30, 'custom_group' => 'default'])->save();
+
+        app(AdminHandler::class)->handle(TelegramUpdate::fromArray([
+            'callback_query' => [
+                'id' => 'custom-reject',
+                'data' => 'payment_reject:'.$payment->id,
+                'message' => ['chat' => ['id' => 123], 'message_id' => 131, 'caption' => 'receipt'],
+                'from' => ['id' => 123],
+            ],
+        ]), $admin);
+
+        $this->assertSame(PaymentStatus::Rejected, $payment->fresh()->is_paid);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === $buyer->chat_id
+            && str_contains((string) $request['text'], 'پرداخت شما تایید نشد'));
+    }
+
     public function test_cancel_clears_state(): void
     {
         $this->createCustomPlanSettings();
@@ -396,6 +539,49 @@ class CustomPlanBotTest extends TestCase
             && $request->data()['net_profit'] === 120);
     }
 
+    public function test_builder_created_connectix_plan_stays_hidden_from_sales_but_resolves_for_existing_orders_and_renewals(): void
+    {
+        $this->addConnectixSeller();
+        CustomPlanPlan::query()->create([
+            'request_key' => hash('sha256', 'default|10.00|30|1'),
+            'tier' => 'default',
+            'traffic_gb' => 10,
+            'days' => 30,
+            'devices' => 1,
+            'seller_plan_id' => 'seller-plan-hidden',
+            'plan_title' => '(1x) 10GB-30D Custom',
+            'created_by_builder' => true,
+            'status' => 'ready',
+        ]);
+        Http::fake([
+            'https://seller-api.connectix.vip/externel/v1/plans?is_archived=false' => Http::response([
+                'seller_plan_group' => [[
+                    'name' => 'default',
+                    'seller_plans' => [[
+                        'id' => 'seller-plan-hidden',
+                        'title' => '(1x) 10GB-30D Custom',
+                        'type' => 'Premium',
+                        'is_displayed_in_robot' => true,
+                        'sell_price' => 120000,
+                        'count_of_devices' => 1,
+                        'group_name' => 'default',
+                    ]],
+                ]],
+            ], 200),
+            'https://seller-api.connectix.vip/externel/v1/plans/options' => Http::response([
+                'groups' => [['id' => 5, 'name' => 'default']],
+                'credit_times' => [],
+            ], 200),
+        ]);
+
+        $plans = app(PlanService::class);
+
+        $this->assertNull($plans->findSellableById('seller-plan-hidden'));
+        $this->assertNull($plans->findById('seller-plan-hidden'));
+        $this->assertSame('seller-plan-hidden', $plans->findByIdForExistingOrder('seller-plan-hidden')['id'] ?? null);
+        $this->assertSame('seller-plan-hidden', $plans->findByTitleForExistingOrder('(1x) 10GB-30D Custom')['id'] ?? null);
+    }
+
     public function test_ambiguous_seller_plan_store_is_reconciled_once_then_paused_for_review(): void
     {
         $this->addConnectixSeller();
@@ -458,6 +644,79 @@ class CustomPlanBotTest extends TestCase
         $this->assertCount(1, $writes, 'custom plans are not portable to another seller by title alone');
         $this->assertSame(['Bearer custom-plan-test-token'], $writes->first()[0]->header('Authorization'));
         $this->assertDatabaseHas('connectix_owner', ['client_id' => 'custom-client-1', 'panel_id' => $seller->id]);
+    }
+
+    public function test_positive_panel_selection_builds_a_hidden_local_plan_and_provisions_through_the_local_driver(): void
+    {
+        $panel = Panel::query()->create([
+            'name' => 'Custom local panel',
+            'type' => 'marzban',
+            'base_url' => 'https://marzban.custom.example',
+            'username' => 'admin',
+            'secret' => Crypt::encryptString('panel-secret'),
+            'extra' => ['proxies_json' => '{"vless":{}}', 'inbounds_json' => '{}'],
+            'is_active' => true,
+        ]);
+        $this->createCustomPlanSettings([
+            'auto_provision' => true,
+            'auto_create_panel' => $panel->id,
+            'default_devices' => 2,
+            'match_tolerance' => 50,
+        ]);
+
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), 'api.telegram.org')) {
+                return Http::response(['ok' => true, 'result' => true], 200);
+            }
+
+            return match ([$request->method(), parse_url($request->url(), PHP_URL_PATH)]) {
+                ['POST', '/api/admin/token'] => Http::response(['access_token' => 'marzban-token'], 200),
+                ['POST', '/api/user'] => Http::response(['username' => $request['username']], 200),
+                default => Http::response([
+                    'username' => 'u12345678',
+                    'status' => 'active',
+                    'used_traffic' => 0,
+                    'data_limit' => 10737418240,
+                    'expire' => time() + 86400,
+                    'subscription_url' => 'https://marzban.custom.example/sub/private',
+                    'note' => '(2x) 10GB-30D Custom',
+                    'created_at' => gmdate('c'),
+                ], 200),
+            };
+        });
+
+        $user = $this->makeUser('1006', 'Local custom buyer');
+        $payment = app(PaymentService::class)->create(
+            chatId: $user->chat_id,
+            clientId: Payment::NEW_CLIENT,
+            planId: 'custom',
+            price: '80000',
+            method: PaymentMethod::Wallet,
+            status: null,
+        );
+        $payment->forceFill(['custom_gb' => 10, 'custom_days' => 30, 'custom_group' => 'default'])->save();
+
+        $result = app(ClientProvisioner::class)->provision($payment);
+
+        $this->assertTrue($result->isProvisioned());
+        $payment->refresh();
+        $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
+        $this->assertStringStartsWith('P'.$panel->id.'_', (string) $payment->client_id);
+        $this->assertDatabaseHas('local_plans', [
+            'panel_id' => $panel->id,
+            'group_name' => 'default',
+            'days' => 30,
+            'traffic_gb' => 10,
+            'devices' => 2,
+            'is_custom' => true,
+        ]);
+        $this->assertDatabaseHas('clients', ['id' => $payment->client_id, 'chat_id' => $user->chat_id]);
+        $localPlanId = 'L'.DB::table('local_plans')->where('is_custom', true)->value('id');
+        $plans = app(PlanService::class);
+        $this->assertNull($plans->findSellableById($localPlanId));
+        $this->assertSame($localPlanId, $plans->findByIdForExistingOrder($localPlanId)['id'] ?? null);
+        Http::assertSent(fn ($request): bool => $request->method() === 'POST'
+            && str_contains($request->url(), 'marzban.custom.example/api/user'));
     }
 
     private function addConnectixSeller(): Panel

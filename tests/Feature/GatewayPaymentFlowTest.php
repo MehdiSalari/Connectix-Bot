@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Enums\PaymentStatus;
 use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Models\Client;
 use App\Models\GatewayOrder;
 use App\Models\Panel;
+use App\Models\Payment;
 use App\Models\PaymentGateway;
 use App\Models\User;
 use App\Models\Wallet;
@@ -472,6 +474,49 @@ class GatewayPaymentFlowTest extends TestCase
         $announcements = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage')
             && $pair[0]['chat_id'] === '@saleschannel');
         $this->assertCount(1, $announcements, 'A duplicate paid callback must not send a second public announcement.');
+    }
+
+    public function test_verified_custom_gateway_order_uses_shared_manual_delivery_and_admin_notification(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        Http::fake([
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+            'https://api.zarinpal.com/pg/v4/paymentRequest.json' => Http::response([
+                'data' => ['code' => 100, 'authority' => 'custom-gateway-authority'],
+            ], 200),
+            'https://id.zarinpal.com/pg/v4/PaymentRequest' => Http::response([
+                'data' => ['code' => 100, 'authority' => 'custom-gateway-authority'],
+            ], 200),
+            'https://id.zarinpal.com/pg/v4/PaymentVerify' => Http::response([
+                'data' => ['code' => 100, 'ref_id' => 'custom-gateway-ref'],
+            ], 200),
+        ]);
+
+        $service = $this->app->make(OnlineGatewayService::class);
+        $created = $service->createOrder((string) self::CHAT, 'zarinpal', 'buy', [
+            'custom_plan' => true,
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'price' => '56000',
+            'final_price' => '56000',
+        ]);
+
+        $this->assertTrue($created['ok']);
+        $payment = Payment::query()->findOrFail((int) $created['order']->payment_id);
+        $this->assertSame(10.0, (float) $payment->custom_gb);
+        $this->assertSame(30, (int) $payment->custom_days);
+
+        $verified = $service->verifyAndFinalize((int) $created['order']->id);
+
+        $payment->refresh();
+        $this->assertSame('PAID', $verified['status']);
+        $this->assertSame(PaymentStatus::Paid, $payment->is_paid);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_DELIVERY, $payment->provisioning_status);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === '1'
+            && str_contains((string) $request['reply_markup'], 'customplan_take:'.$payment->id));
     }
 
     public function test_autotick_sends_late_gateway_payment_to_review_without_crediting_wallet(): void

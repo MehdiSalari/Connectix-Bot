@@ -7,6 +7,7 @@ namespace App\Telegram\Handlers;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Plan\PlanService;
+use App\Services\Purchase\PaymentMethodsScreenService;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
@@ -29,6 +30,7 @@ class RenewHandler implements UpdateHandler
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly PurchaseService $purchase,
+        private readonly PaymentMethodsScreenService $paymentMethods,
         private readonly PlanService $plans,
         private readonly ConnectixService $connectix,
         private readonly MessageFactory $messages,
@@ -259,7 +261,7 @@ class RenewHandler implements UpdateHandler
      */
     private function showPaymentMethods(TelegramUpdate $update, User $user, string $planTitle): void
     {
-        $plan = $this->plans->findByTitle($planTitle);
+        $plan = $this->plans->findByTitleForExistingOrder($planTitle);
 
         if ($plan === null) {
             $this->telegram->answerCallbackQueryQuietly(
@@ -290,22 +292,12 @@ class RenewHandler implements UpdateHandler
         // the lower price is retained for every payment method.
         $this->purchase->choosePlan($user, $plan);
         $state = $this->state->get($user) ?? [];
+        $state['coupon_flow'] = true;
+        $state['back_cb'] = 'renew_acc:'.$account;
+        $this->state->set($user, $state);
 
-        $title = (string) ($this->plans->parsePlanTitle((string) ($plan['title'] ?? ''))['text'] ?? '');
-        $price = number_format($this->purchase->amountDue($state));
-
-        $text = "📝 اطلاعات اکانت شما\n\n📧 تمدید اکانت: {$account}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان".$this->purchase->saleLine($state)."\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
-
-        $rows = [
-            [['text' => '💳 | کارت به کارت', 'callback_data' => 'pay_card:'.$price]],
-            [['text' => $this->purchase->walletLabel($user), 'callback_data' => 'pay_wallet:'.$price]],
-            [
-                ['text' => '🏡 | خانه', 'callback_data' => 'main_menu'],
-                ['text' => '↪️ | بازگشت', 'callback_data' => 'renew_acc:'.$account],
-            ],
-        ];
-
-        $this->render($update, $user, $text, $rows);
+        $screen = $this->paymentMethods->build($user, $state);
+        $this->render($update, $user, $screen['text'], $screen['rows']);
     }
 
     // -----------------------------------------------------------------

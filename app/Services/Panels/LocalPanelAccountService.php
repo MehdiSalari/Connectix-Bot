@@ -29,10 +29,22 @@ class LocalPanelAccountService
     /** @return array<int, array<string, mixed>> */
     public function sellablePlans(): array
     {
+        return $this->plans(includeCustom: false);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function allPlans(): array
+    {
+        return $this->plans(includeCustom: true);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function plans(bool $includeCustom): array
+    {
         $plans = [];
 
         foreach ($this->panels->listPlans() as $plan) {
-            if (! $plan['is_active'] || ! $plan['panel_active']) {
+            if (! $plan['is_active'] || ! $plan['panel_active'] || (! $includeCustom && ! empty($plan['is_custom']))) {
                 continue;
             }
 

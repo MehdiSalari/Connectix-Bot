@@ -108,7 +108,7 @@ class AutoRenewService
             ->orderByDesc('id')
             ->first();
         $planId = (string) ($lastPayment?->plan_id ?? '');
-        $plan = $planId !== '' ? $this->plans->findSellableById($planId) : null;
+        $plan = $planId !== '' ? $this->plans->findByIdForExistingOrder($planId) : null;
         if ($plan === null) {
             return ['enabled' => false, 'message' => 'برای فعال‌سازی تمدید خودکار باید آخرین پلن خریداری‌شده هنوز در فهرست فروش باشد.'];
         }
@@ -272,7 +272,7 @@ class AutoRenewService
             return;
         }
 
-        $plan = $this->plans->findSellableById((string) $rule->plan_id);
+        $plan = $this->plans->findByIdForExistingOrder((string) $rule->plan_id);
         if ($plan === null) {
             $this->disableRule($rule, 'پلن قبلی دیگر در کاتالوگ فروش موجود نیست.');
             $this->notify((string) $rule->chat_id, 'تمدید خودکار خاموش شد، چون پلن قبلی دیگر در فهرست فروش نیست.');

@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Enums\PaymentStatus;
+use App\Enums\WalletTransactionStatus;
 use App\Models\CryptoPayment;
+use App\Models\CustomPlanSetting;
+use App\Models\Panel;
+use App\Models\Payment;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Services\Crypto\CryptoConfigService;
@@ -17,6 +22,7 @@ use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -536,13 +542,22 @@ class CryptoPaymentFlowTest extends TestCase
             'submitted_hash' => str_repeat('ab12cd34', 8),
         ])->save();
 
-        // The service-level decision settles the wallet order.
+        // Simulate a worker stopping after the wallet ledger committed but
+        // before the crypto order was marked complete.
+        $wallets = app(WalletService::class);
+        $transaction = $wallets->findTransaction((int) $order->wallet_tx_id);
+        $this->assertNotNull($transaction);
+        $this->assertNotNull($wallets->approveDeposit($transaction));
+        $this->assertSame(120000, $wallets->balance(self::CHAT));
+
+        // Retrying the crypto order recognises the already-settled ledger
+        // entry instead of crediting twice or leaving the order in REVIEW.
         $decision = $this->service()->adminDecide((int) $order->id, true, 'panel');
         $this->assertTrue($decision['ok']);
 
         $order->refresh();
         $this->assertSame(CryptoPayService::STATUS_COMPLETED, $order->status);
-        $this->assertSame(120000, app(WalletService::class)->balance(self::CHAT));
+        $this->assertSame(120000, $wallets->balance(self::CHAT));
 
         // Repeating it reports the order as already decided.
         $again = $this->service()->adminDecide((int) $order->id, true, 'panel');
@@ -558,6 +573,183 @@ class CryptoPaymentFlowTest extends TestCase
         $handler->handle($this->press('crypto_ok:'.$order->id, '12345'), $stranger);
 
         $this->assertContains('⛔ دسترسی غیرمجاز.', $this->sentTexts());
+    }
+
+    public function test_a_legacy_crypto_wallet_order_without_a_linked_ledger_is_not_credited_automatically(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        Wallet::query()->create(['chat_id' => self::CHAT, 'balance' => '0']);
+
+        $result = $this->createOrder('trx', ['amount' => '120000'], 'wallet');
+        $order = $result['order'];
+        $pendingTransactionId = (int) $order->wallet_tx_id;
+        $order->forceFill([
+            'status' => CryptoPayService::STATUS_REVIEW,
+            'submitted_hash' => str_repeat('ef12ab34', 8),
+            'wallet_tx_id' => null,
+        ])->save();
+
+        $decision = $this->service()->adminDecide((int) $order->id, true, 'panel');
+
+        $this->assertFalse($decision['ok']);
+        $this->assertSame(CryptoPayService::STATUS_REVIEW, $order->fresh()->status);
+        $this->assertSame(0, app(WalletService::class)->balance(self::CHAT));
+        $this->assertSame(
+            WalletTransactionStatus::Pending,
+            app(WalletService::class)->findTransaction($pendingTransactionId)?->status,
+        );
+    }
+
+    public function test_crypto_custom_plan_confirmation_runs_the_shared_provisioning_and_manual_delivery_flow(): void
+    {
+        $this->configure();
+        $this->makeUser();
+
+        $result = $this->createOrder('trx', [
+            'action' => UserStateService::ACTION_BUY,
+            'custom_plan' => true,
+            'plan' => 'custom',
+            'acc' => 'new',
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'price' => '120000',
+            'final_price' => '120000',
+        ]);
+        $order = $result['order'];
+        $payment = Payment::query()->findOrFail((int) $order->payment_id);
+
+        $order->forceFill([
+            'status' => CryptoPayService::STATUS_REVIEW,
+            'submitted_hash' => str_repeat('ab12cd34', 8),
+        ])->save();
+
+        // No automatic panel is selected by default, so the shared
+        // provisioner safely queues paid manual delivery for the admins.
+        $decision = $this->service()->adminDecide((int) $order->id, true, 'panel');
+
+        $this->assertTrue($decision['ok']);
+        $this->assertSame(CryptoPayService::STATUS_COMPLETED, $order->fresh()->status);
+        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->is_paid);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_DELIVERY, $payment->fresh()->provisioning_status);
+        $this->assertNotSame('', (string) $payment->fresh()->order_number);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && str_contains((string) $request['reply_markup'], 'customplan_take:'.$payment->id));
+    }
+
+    public function test_crypto_custom_plan_retry_recognises_a_payment_already_queued_for_manual_delivery(): void
+    {
+        $this->configure();
+        $this->makeUser();
+
+        $result = $this->createOrder('trx', [
+            'action' => UserStateService::ACTION_BUY,
+            'custom_plan' => true,
+            'plan' => 'custom',
+            'acc' => 'new',
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'price' => '120000',
+            'final_price' => '120000',
+        ]);
+        $order = $result['order'];
+        $payment = Payment::query()->findOrFail((int) $order->payment_id);
+        $payment->forceFill([
+            'is_paid' => PaymentStatus::Paid,
+            'provisioning_status' => Payment::PROVISIONING_MANUAL_DELIVERY,
+            'provisioning_stage' => Payment::PROVISIONING_STAGE_AWAITING_MANUAL_DELIVERY,
+        ])->save();
+        $order->forceFill([
+            'status' => CryptoPayService::STATUS_REVIEW,
+            'submitted_hash' => str_repeat('cd34ab12', 8),
+        ])->save();
+
+        // Simulate a process stopping after ClientProvisioner committed its
+        // manual-delivery state but before CryptoPayment became COMPLETED.
+        $decision = $this->service()->adminDecide((int) $order->id, true, 'panel retry');
+
+        $this->assertTrue($decision['ok']);
+        $this->assertSame(CryptoPayService::STATUS_COMPLETED, $order->fresh()->status);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_DELIVERY, $payment->fresh()->provisioning_status);
+        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->is_paid);
+    }
+
+    public function test_crypto_custom_plan_retry_does_not_repeat_an_ambiguous_local_panel_create(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $panel = Panel::query()->create([
+            'name' => 'Crypto custom panel',
+            'type' => 'marzban',
+            'base_url' => 'https://crypto-custom.example',
+            'username' => 'admin',
+            'secret' => Crypt::encryptString('panel-secret'),
+            'extra' => ['proxies_json' => '{"vless":{}}', 'inbounds_json' => '{}'],
+            'is_active' => true,
+        ]);
+        CustomPlanSetting::query()->updateOrCreate(['id' => 1], [
+            'is_active' => true,
+            'price_per_gb' => 5000,
+            'price_per_day' => 1000,
+            'min_gb' => 1,
+            'max_gb' => 1000,
+            'min_days' => 1,
+            'max_days' => 365,
+            'default_devices' => 1,
+            'days_options' => '[7,14,30,60,90,180,270,360]',
+            'special_active' => true,
+            'eco_active' => true,
+            'price_per_gb_eco' => 3500,
+            'price_per_day_eco' => 700,
+            'auto_provision' => true,
+            'match_tolerance' => 50,
+            'auto_create_panel' => $panel->id,
+            'auto_create_panel_eco' => 0,
+        ]);
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), 'api.telegram.org')) {
+                return Http::response(['ok' => true, 'result' => true], 200);
+            }
+            if ($request->method() === 'POST' && str_ends_with($request->url(), '/api/admin/token')) {
+                return Http::response(['access_token' => 'marzban-token'], 200);
+            }
+            if ($request->method() === 'POST' && str_ends_with($request->url(), '/api/user')) {
+                return Http::response(['detail' => 'upstream unavailable'], 503);
+            }
+
+            return Http::response([], 200);
+        });
+
+        $result = $this->createOrder('trx', [
+            'action' => UserStateService::ACTION_BUY,
+            'custom_plan' => true,
+            'plan' => 'custom',
+            'acc' => 'new',
+            'gb' => 10,
+            'days' => 30,
+            'tier' => 'default',
+            'price' => '120000',
+            'final_price' => '120000',
+        ]);
+        $order = $result['order'];
+        $payment = Payment::query()->findOrFail((int) $order->payment_id);
+        $order->forceFill([
+            'status' => CryptoPayService::STATUS_REVIEW,
+            'submitted_hash' => str_repeat('ef56ab12', 8),
+        ])->save();
+
+        $first = $this->service()->adminDecide((int) $order->id, true, 'panel');
+        $second = $this->service()->adminDecide((int) $order->id, true, 'panel retry');
+
+        $this->assertFalse($first['ok']);
+        $this->assertFalse($second['ok']);
+        $this->assertSame(CryptoPayService::STATUS_REVIEW, $order->fresh()->status);
+        $this->assertSame(Payment::PROVISIONING_MANUAL_REVIEW, $payment->fresh()->provisioning_status);
+        $writes = Http::recorded()->filter(fn ($pair): bool => $pair[0]->method() === 'POST'
+            && str_ends_with($pair[0]->url(), '/api/user'));
+        $this->assertCount(1, $writes, 'an ambiguous local-panel create must never be repeated');
     }
 
     // -----------------------------------------------------------------

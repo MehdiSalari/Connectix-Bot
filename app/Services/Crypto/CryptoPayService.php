@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\Crypto;
 
+use App\Enums\PaymentMethod;
+use App\Enums\PaymentStatus;
 use App\Enums\WalletTransactionStatus;
-use App\Enums\WalletTransactionType;
 use App\Models\CryptoHash;
 use App\Models\CryptoPayment;
 use App\Models\PanelSetting;
+use App\Models\Payment;
+use App\Services\Payment\PaymentService;
+use App\Services\Purchase\ClientProvisioner;
 use App\Services\Telegram\TelegramService;
 use App\Services\Wallet\WalletService;
 use Carbon\Carbon;
@@ -151,6 +155,8 @@ class CryptoPayService
         private readonly CryptoConfigService $config,
         private readonly RateService $rates,
         private readonly WalletService $wallets,
+        private readonly ClientProvisioner $provisioner,
+        private readonly PaymentService $payments,
     ) {}
 
     // -----------------------------------------------------------------
@@ -484,6 +490,25 @@ class CryptoPayService
                 $paymentId = (int) $existing;
                 DB::table('payments')->where('id', $paymentId)
                     ->update(['method' => 'crypto_'.$network]);
+            } elseif ($customPlan) {
+                $payment = $this->payments->create(
+                    chatId: $chatId,
+                    clientId: Payment::NEW_CLIENT,
+                    planId: 'custom',
+                    price: (string) $toman,
+                    method: $network === 'ton' ? PaymentMethod::CryptoTon : PaymentMethod::CryptoTrx,
+                );
+
+                if ($payment === null) {
+                    return $this->fail($this->msg('err_order_expired'), $this->homeKb());
+                }
+
+                $payment->forceFill([
+                    'custom_gb' => (float) $state['gb'],
+                    'custom_days' => (int) $state['days'],
+                    'custom_group' => (string) ($state['tier'] ?? 'default'),
+                ])->save();
+                $paymentId = (int) $payment->id;
             } else {
                 $paymentId = DB::table('payments')->insertGetId([
                     'chat_id' => (string) $chatId,
@@ -496,13 +521,6 @@ class CryptoPayService
                     'created_at' => $this->now(),
                 ]);
 
-                if ($customPlan) {
-                    DB::table('payments')->where('id', $paymentId)->update([
-                        'custom_gb' => (float) $state['gb'],
-                        'custom_days' => (int) $state['days'],
-                        'custom_group' => (string) ($state['tier'] ?? 'default'),
-                    ]);
-                }
             }
         } else {
             if ($this->wallets->find((string) $chatId) === null) {
@@ -954,17 +972,27 @@ class CryptoPayService
             return $this->res(self::STATUS_WAITING, $this->msg('tx_used'), $this->cancelKb((int) $order->id));
         }
 
+        // Keep the verified transfer recoverable until its money-side order
+        // has actually settled. If this worker stops mid-finalize, an admin
+        // can retry from REVIEW and PaymentService's provisioning lease will
+        // refuse to replay an ambiguous external write.
         $order->forceFill([
-            'status' => self::STATUS_COMPLETED,
+            'status' => self::STATUS_REVIEW,
             'received_units' => (int) $decision['units'],
             'sender_address' => (string) ($decision['from'] ?? ''),
-            'review_reason' => 'auto',
+            'review_reason' => 'پرداخت زنجیره تایید شد؛ تکمیل سفارش در حال انجام است.',
             'updated_at' => $this->now(),
         ])->save();
 
         if (! $this->finalize($order)) {
             return $this->res(self::STATUS_REVIEW, $this->msg('confirmed_admin_finish'), $this->homeKb());
         }
+
+        $order->forceFill([
+            'status' => self::STATUS_COMPLETED,
+            'review_reason' => 'auto',
+            'updated_at' => $this->now(),
+        ])->save();
 
         return $this->res(self::STATUS_COMPLETED, $this->msg('auto_confirmed', [
             'coins' => self::fmtUnits((int) $decision['units'], $order->network),
@@ -1102,7 +1130,7 @@ class CryptoPayService
             }
 
             $order->forceFill([
-                'status' => self::STATUS_COMPLETED,
+                'status' => self::STATUS_REVIEW,
                 'review_reason' => trim((string) $order->review_reason.' | تایید دستی '.$by),
                 'updated_at' => $this->now(),
             ])->save();
@@ -1110,6 +1138,11 @@ class CryptoPayService
             if (! $this->finalize($order)) {
                 return ['ok' => false, 'message' => 'تکمیل سفارش با خطا مواجه شد و سفارش به حالت «در انتظار بررسی» برگشت؛ لاگ را بررسی کنید و دوباره تایید بزنید.'];
             }
+
+            $order->forceFill([
+                'status' => self::STATUS_COMPLETED,
+                'updated_at' => $this->now(),
+            ])->save();
 
             return ['ok' => true, 'message' => 'تایید شد و سفارش تکمیل شد.'];
         }
@@ -1132,16 +1165,28 @@ class CryptoPayService
     /**
      * Deliver what the customer paid for.
      *
-     * A wallet order credits the balance through the pending deposit that was
-     * opened when the order was created; a purchase keeps its `payments` row
-     * pending with the crypto method, ready for the admin provisioning flow.
+     * Wallet orders settle through their linked ledger row. Ordinary purchases
+     * remain pending for admin provisioning, while custom plans use the shared
+     * ClientProvisioner lifecycle before the crypto order becomes complete.
      */
     private function finalize(CryptoPayment $order): bool
     {
         try {
             if ($order->kind === 'wallet') {
                 if ($order->wallet_tx_id !== null) {
-                    $wallet = $this->wallets->approveDeposit((int) $order->wallet_tx_id);
+                    $transaction = $this->wallets->findTransaction((int) $order->wallet_tx_id);
+                    if ($transaction === null) {
+                        throw new \RuntimeException('تراکنش شارژ کیف پول پیدا نشد.');
+                    }
+
+                    if ($transaction->status === WalletTransactionStatus::Success) {
+                        return true;
+                    }
+                    if ($transaction->status !== WalletTransactionStatus::Pending) {
+                        throw new \RuntimeException('وضعیت تراکنش کیف پول اجازه تسویه نمی‌دهد.');
+                    }
+
+                    $wallet = $this->wallets->approveDeposit($transaction);
 
                     if ($wallet === null) {
                         throw new \RuntimeException('شارژ کیف پول انجام نشد.');
@@ -1150,24 +1195,30 @@ class CryptoPayService
                     return true;
                 }
 
-                $wallet = $this->wallets->increase(
-                    (string) $order->chat_id,
-                    (int) $order->amount_toman,
-                    WalletTransactionType::CardToCard,
-                    WalletTransactionStatus::Success,
-                );
-
-                if ($wallet === null) {
-                    throw new \RuntimeException('شارژ کیف پول انجام نشد.');
-                }
-
-                return true;
+                // Older rows without a linked pending ledger entry cannot be
+                // safely credited here: a retry after a process crash would
+                // otherwise increase the balance twice. Keep them in REVIEW
+                // for an operator to reconcile against the on-chain transfer.
+                throw new \RuntimeException('سفارش قدیمی کریپتو تراکنش کیف پول قابل ردیابی ندارد و نیازمند تطبیق دستی است.');
             }
 
             if ($order->payment_id !== null) {
                 DB::table('payments')->where('id', (int) $order->payment_id)->update([
                     'method' => 'crypto_'.$order->network,
+                    'transaction_id' => $order->tx_hash ?: $order->submitted_hash,
                 ]);
+
+                $payment = Payment::query()->find((int) $order->payment_id);
+                if ($payment !== null && $payment->custom_gb !== null && $payment->custom_days !== null) {
+                    $result = $this->provisioner->provision($payment);
+                    $payment->refresh();
+                    $alreadyProvisioned = $result->isAlreadyDecided()
+                        && $payment->is_paid === PaymentStatus::Paid
+                        && in_array($payment->provisioning_status, [Payment::PROVISIONING_COMPLETED, Payment::PROVISIONING_MANUAL_DELIVERY], true);
+                    if (! $result->isProvisioned() && ! $result->awaitsManualDelivery() && ! $alreadyProvisioned) {
+                        throw new \RuntimeException($result->reason ?: 'Custom-plan provisioning did not complete.');
+                    }
+                }
 
                 return true;
             }

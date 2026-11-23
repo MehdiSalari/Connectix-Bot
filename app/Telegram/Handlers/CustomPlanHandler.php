@@ -261,33 +261,48 @@ class CustomPlanHandler implements UpdateHandler
         }
 
         $amount = (int) $state['final_price'];
-        $payment = DB::transaction(function () use ($user, $state, $amount): ?Payment {
-            if ($this->wallets->decreaseIfAffordable($user->chat_id, $amount) === null) {
-                return null;
-            }
+        $ledgerFailed = false;
+        try {
+            $payment = DB::transaction(function () use ($user, $state, $amount): ?Payment {
+                if ($this->wallets->decreaseIfAffordable($user->chat_id, $amount) === null) {
+                    return null;
+                }
 
-            $payment = $this->payments->create(
-                chatId: $user->chat_id,
-                clientId: Payment::NEW_CLIENT,
-                planId: 'custom',
-                price: (string) $amount,
-                method: PaymentMethod::Wallet,
-                status: null,
-            );
+                $payment = $this->payments->create(
+                    chatId: $user->chat_id,
+                    clientId: Payment::NEW_CLIENT,
+                    planId: 'custom',
+                    price: (string) $amount,
+                    method: PaymentMethod::Wallet,
+                    status: null,
+                );
 
-            if ($payment !== null) {
+                if ($payment === null) {
+                    throw new \RuntimeException('Custom-plan wallet payment could not be recorded.');
+                }
+
                 $payment->forceFill([
                     'custom_gb' => $state['gb'],
                     'custom_days' => $state['days'],
                     'custom_group' => $state['tier'],
                 ])->save();
-            }
 
-            return $payment;
-        });
+                return $payment;
+            });
+        } catch (\Throwable $exception) {
+            $ledgerFailed = true;
+            Log::error('Custom-plan wallet debit was rolled back because its payment row could not be recorded.', [
+                'chat_id' => (string) $user->chat_id,
+                'error' => $exception->getMessage(),
+            ]);
+            $payment = null;
+        }
 
         if ($payment === null) {
-            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'موجودی کیف پول برای این سفارش کافی نیست.');
+            $this->telegram->answerCallbackQueryQuietly(
+                $update->callbackId(),
+                $ledgerFailed ? 'ثبت سفارش ناموفق بود و مبلغی از کیف پول کسر نشد.' : 'موجودی کیف پول برای این سفارش کافی نیست.',
+            );
 
             return;
         }

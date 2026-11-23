@@ -107,7 +107,7 @@ class AutoRenewTest extends TestCase
             'created_at' => now(),
         ]);
         $plans = Mockery::mock(PlanService::class);
-        $plans->shouldReceive('findSellableById')->once()->with('plan-1')->andReturn($this->plan());
+        $plans->shouldReceive('findByIdForExistingOrder')->once()->with('plan-1')->andReturn($this->plan());
         $service = $this->service(plans: $plans);
 
         $enabled = $service->toggle((string) $user->chat_id, (string) $client->id);
@@ -159,7 +159,7 @@ class AutoRenewTest extends TestCase
         $connectix = Mockery::mock(ConnectixService::class);
         $connectix->shouldReceive('getClientData')->once()->with($client->id)->andReturn($this->clientData(now()->addHours(2)->format('Y-m-d H:i:s')));
         $plans = Mockery::mock(PlanService::class);
-        $plans->shouldReceive('findSellableById')->once()->with('plan-1')->andReturn($this->plan());
+        $plans->shouldReceive('findByIdForExistingOrder')->once()->with('plan-1')->andReturn($this->plan());
 
         $this->service($connectix, $plans)->runAll();
 
@@ -188,7 +188,7 @@ class AutoRenewTest extends TestCase
             $this->clientData(now()->addDays(30)->format('Y-m-d H:i:s')),
         );
         $plans = Mockery::mock(PlanService::class);
-        $plans->shouldReceive('findSellableById')->once()->with('plan-1')->andReturn($this->plan());
+        $plans->shouldReceive('findByIdForExistingOrder')->once()->with('plan-1')->andReturn($this->plan());
         $provisioner = Mockery::mock(ClientProvisioner::class);
         $provisioner->shouldReceive('provision')->once()->andReturnUsing(function (Payment $payment) use ($user): ProvisionResult {
             $payment->forceFill([
@@ -226,7 +226,7 @@ class AutoRenewTest extends TestCase
         $connectix = Mockery::mock(ConnectixService::class);
         $connectix->shouldReceive('getClientData')->once()->andReturn($this->clientData(now()->addHours(2)->format('Y-m-d H:i:s')));
         $plans = Mockery::mock(PlanService::class);
-        $plans->shouldReceive('findSellableById')->once()->andReturn($this->plan());
+        $plans->shouldReceive('findByIdForExistingOrder')->once()->andReturn($this->plan());
         $provisioner = Mockery::mock(ClientProvisioner::class);
         $provisioner->shouldReceive('provision')->once()->andReturnUsing(function (Payment $payment): ProvisionResult {
             $payment->forceFill([
