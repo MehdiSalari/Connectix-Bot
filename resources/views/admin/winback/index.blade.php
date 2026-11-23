@@ -59,7 +59,7 @@
 
         <div>
             <label class="block text-sm font-bold text-gray-700 mb-1">متن پیام بازگشت</label>
-            <textarea name="message_text" rows="4" class="w-full border border-gray-300 rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-emerald-500">{{ $settings['message_text'] }}</textarea>
+            <textarea name="message_text" data-premium-emoji="text" data-premium-save="winback:message_text" rows="4" class="w-full border border-gray-300 rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-emerald-500">{{ $settings['message_text'] }}</textarea>
             <p class="text-xs text-gray-400 mt-1">از <code>{name}</code> برای درج نام کاربر استفاده کنید.</p>
         </div>
 
@@ -79,22 +79,32 @@
         <h2 class="font-black text-lg mb-4 flex items-center gap-2">
             <i class="fas fa-play-circle text-emerald-600"></i> اجرای کمپین
         </h2>
-        <p class="text-sm text-gray-500 mb-4">با شروع کمپین، برای هر کاربر واجد شرایط یک پیام در صف ارسال قرار میگیرد. ارسال واقعی پیامها توسط cron ربات انجام میشود؛ لغو، پیامهای در انتظار را از صف خارج میکند.</p>
+        <p class="text-sm text-gray-500 mb-4">با شروع کمپین، ارسال پیامها بلافاصله پس از پاسخ پنل آغاز میشود. گزینهٔ اجرای خودکار فقط ارسال دوره‌ای توسط cron را کنترل میکند. با توقف، پیامهای در صف لغو میشوند و پیام در حال ارسال فرصت پایان دارد.</p>
         <div class="flex flex-wrap gap-3">
             <form method="POST" class="inline">
                 @csrf
                 <input type="hidden" name="action" value="start">
                 <button class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-6 py-3 rounded-xl transition">
-                    <i class="fas fa-play ml-1"></i> شروع کمپین (صف‌بندی {{ number_format($eligible) }} پیام)
+                    <i class="fas fa-play ml-1"></i> ارسال همین الان ({{ number_format($eligible) }} نفر)
                 </button>
             </form>
-            <form method="POST" class="inline" onsubmit="return confirm('پیامهای در انتظار از صف خارج شوند؟');">
-                @csrf
-                <input type="hidden" name="action" value="stop">
-                <button class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-6 py-3 rounded-xl transition">
+            <button id="winbackStop" type="button" class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-6 py-3 rounded-xl transition">
                     <i class="fas fa-stop ml-1"></i> لغو صف ارسال
-                </button>
-            </form>
+            </button>
+        </div>
+        <div id="winbackProgress" class="hidden border-t border-gray-100 mt-5 pt-5">
+            <div class="flex items-center justify-between mb-2 text-sm">
+                <strong id="winbackProgressStatus">در انتظار شروع...</strong>
+                <span><b id="winbackProgressCurrent">0</b> از <b id="winbackProgressTotal">0</b></span>
+            </div>
+            <div class="w-full bg-gray-200 rounded-full h-3 mb-3">
+                <div id="winbackProgressBar" class="bg-emerald-600 h-3 rounded-full transition-all" style="width:0%"></div>
+            </div>
+            <div class="flex flex-wrap gap-4 text-xs text-gray-600">
+                <span>موفق: <b id="winbackProgressSent">0</b></span>
+                <span>ناموفق: <b id="winbackProgressFailed">0</b></span>
+                <span>در صف: <b id="winbackProgressQueued">0</b></span>
+            </div>
         </div>
     </div>
 
@@ -141,4 +151,64 @@
         @endif
     </div>
 </div>
+<script>
+(() => {
+    const progressUrl = @json(route('admin.winback.progress'));
+    const stopUrl = @json(route('admin.winback.stop'));
+    const csrf = @json(csrf_token());
+    const card = document.getElementById('winbackProgress');
+    const stop = document.getElementById('winbackStop');
+    let poll = null;
+
+    const labels = {
+        IDLE: 'آماده', QUEUED: 'در صف ارسال', RUNNING: 'در حال ارسال',
+        STOPPING: 'در حال توقف', STOPPED: 'متوقف شد', COMPLETED: 'پایان یافت',
+    };
+
+    function render(data) {
+        card.classList.remove('hidden');
+        document.getElementById('winbackProgressStatus').textContent = labels[data.status] || data.status;
+        document.getElementById('winbackProgressCurrent').textContent = data.current || 0;
+        document.getElementById('winbackProgressTotal').textContent = data.total || 0;
+        document.getElementById('winbackProgressSent').textContent = data.sent || 0;
+        document.getElementById('winbackProgressFailed').textContent = data.failed || 0;
+        document.getElementById('winbackProgressQueued').textContent = data.queued || 0;
+        document.getElementById('winbackProgressBar').style.width = `${data.percentage || 0}%`;
+        stop.disabled = !['QUEUED', 'RUNNING', 'STOPPING'].includes(data.status);
+        if (['COMPLETED', 'STOPPED', 'IDLE'].includes(data.status)) {
+            if (poll) window.clearInterval(poll);
+            poll = null;
+        }
+    }
+
+    async function refresh() {
+        try {
+            const response = await fetch(progressUrl, { headers: { 'Accept': 'application/json' } });
+            if (response.ok) render(await response.json());
+        } catch (_) {}
+    }
+
+    function startPolling() {
+        if (poll) window.clearInterval(poll);
+        refresh();
+        poll = window.setInterval(refresh, 1000);
+    }
+
+    stop.addEventListener('click', async () => {
+        if (!window.confirm('ارسال پیامهای باقی‌مانده متوقف شود؟')) return;
+        stop.disabled = true;
+        try {
+            const response = await fetch(stopUrl, {
+                method: 'POST',
+                headers: { 'X-CSRF-TOKEN': csrf, 'Accept': 'application/json' },
+            });
+            if (response.ok) render((await response.json()).progress);
+        } finally {
+            startPolling();
+        }
+    });
+
+    startPolling();
+})();
+</script>
 @endsection

@@ -7,22 +7,16 @@ namespace App\Services\Winback;
 use App\Models\WinbackLog;
 use App\Models\WinbackSent;
 use App\Models\WinbackSetting;
+use App\Services\Telegram\TicketButtonService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Admin-facing service for the win-back campaign (بازگشت مشتری).
  *
- * Mirrors the fork's WinbackService where the port brief asks for it, with
- * one deliberate redefinition carried by the brief: eligibility is "users
- * with ZERO successful payments whose last activity is older than
- * `inactive_days`" (the fork's cron targeted past payers instead — noted as
- * a deviation in the delivery report).
- *
- * Buyer parity: a payment counts as a successful purchase when `is_paid`
- * carries one of the legacy accepted markers ('1', '2', 'OK', 'APPROVED'),
- * and rows with `method = 'loyalty'` are excluded from the buyer set — a
- * free loyalty redemption is a gift, not a purchase (parity with the
- * welcome-credit guard).
+ * Mirrors the v8 WinbackService: target users whose latest successful
+ * payment is older than `inactive_days`; never-purchasers are not a win-back
+ * audience. The dedup cycle is the date of that user's last paid payment.
  *
  * Campaign state: startCampaign() queues one winback_logs row per eligible
  * chat with status QUEUED (the cron/bot does the actual sending later) and
@@ -31,8 +25,12 @@ use Illuminate\Support\Facades\DB;
  */
 class WinbackAdminService
 {
-    /** Legacy markers of a settled payment. */
-    public const PAID_MARKERS = ['1', '2', 'OK', 'APPROVED'];
+    /** Exact v8 markers for a successful payment. */
+    public const PAID_MARKERS = ['1', 'APPROVED'];
+
+    private const PROGRESS_KEY = 'winback:queue:progress';
+
+    private const STOP_KEY = 'winback:queue:stop';
 
     public static function getSettings(): array
     {
@@ -68,8 +66,7 @@ class WinbackAdminService
     }
 
     /**
-     * The SQL predicate identifying a successful non-loyalty payment,
-     * shared by eligibility so the buyer rule cannot drift between queries.
+     * The SQL predicate identifying a successful v8 payment.
      */
     private static function buyerCondition(string $alias = 'payments'): string
     {
@@ -78,15 +75,12 @@ class WinbackAdminService
             self::PAID_MARKERS
         ));
 
-        return "({$alias}.is_paid IN ({$markers}) AND COALESCE({$alias}.method, '') <> 'loyalty')";
+        return "{$alias}.is_paid IN ({$markers})";
     }
 
     /**
-     * Users with zero successful payments whose last activity is older than
-     * $inactiveDays and who have not been queued for this churn cycle yet.
-     *
-     * "Last activity" falls back to the registration timestamp — the only
-     * activity column the legacy schema carries.
+     * Past-paying users whose last successful payment is older than
+     * $inactiveDays and whose last-payment cycle has not been sent.
      *
      * @return array<int, object>
      */
@@ -96,25 +90,33 @@ class WinbackAdminService
         $buyer = self::buyerCondition('p');
 
         $sql = "
-            SELECT u.chat_id, u.name, u.created_at AS last_activity_at
+            SELECT u.chat_id, u.name, p.last_paid_at
             FROM users u
+            INNER JOIN (
+                SELECT p.chat_id, MAX(p.created_at) AS last_paid_at
+                FROM payments p
+                WHERE {$buyer}
+                GROUP BY p.chat_id
+            ) p ON p.chat_id = u.chat_id
             WHERE COALESCE(u.is_blocked, 0) = 0
               AND u.chat_id IS NOT NULL
               AND u.chat_id <> ''
-              AND COALESCE(u.created_at, '1970-01-01 00:00:00') < :cutoff
+              AND p.last_paid_at < :cutoff
               AND NOT EXISTS (
-                  SELECT 1 FROM payments p WHERE p.chat_id = u.chat_id AND {$buyer}
+                  SELECT 1 FROM clients c
+                  WHERE (c.chat_id = u.chat_id OR c.user_id = u.id)
+                    AND COALESCE(c.is_deleted, 0) = 0
+                    AND c.plan_status IN ('active', 'queued')
               )
               AND NOT EXISTS (
                   SELECT 1 FROM winback_sent w
-                  WHERE w.chat_id = u.chat_id AND w.cycle_key = :cycle
+                  WHERE w.chat_id = u.chat_id AND w.cycle_key = DATE(p.last_paid_at)
               )
-            ORDER BY COALESCE(u.created_at, '1970-01-01 00:00:00') ASC
+            ORDER BY p.last_paid_at ASC
         ";
 
         $bindings = [
             'cutoff' => $cutoff,
-            'cycle' => self::cycleKey($cutoff),
         ];
 
         if ($limit !== null) {
@@ -131,6 +133,70 @@ class WinbackAdminService
     public static function countEligibleUsers(int $inactiveDays): int
     {
         return count(self::getEligibleUsers($inactiveDays));
+    }
+
+    /** Discover and durably queue newly eligible recipients for automatic runs. */
+    public static function discoverEligibleRecipients(?int $limit = 200): int
+    {
+        $lock = Cache::lock('winback:queue:discover', 3600);
+        if (! $lock->get()) {
+            return 0;
+        }
+
+        try {
+            $settings = self::getSettings();
+            if (! (bool) ($settings['is_active'] ?? false)) {
+                return 0;
+            }
+
+            $recipients = self::getEligibleUsers((int) ($settings['inactive_days'] ?? 30), $limit);
+            $queued = 0;
+
+            DB::transaction(function () use ($recipients, $settings, &$queued): void {
+                foreach ($recipients as $row) {
+                    $cycle = self::cycleKey((string) $row->last_paid_at);
+                    $claim = WinbackSent::query()->firstOrCreate(
+                        ['chat_id' => $row->chat_id, 'cycle_key' => $cycle],
+                        ['created_at' => now()],
+                    );
+                    if (! $claim->wasRecentlyCreated) {
+                        continue;
+                    }
+
+                    $log = WinbackLog::query()->create([
+                        'chat_id' => $row->chat_id,
+                        'message' => str_replace(
+                            ['{name}', '{نام}'],
+                            e((string) ($row->name ?: 'دوست عزیز')),
+                            (string) ($settings['message_text'] ?? ''),
+                        ),
+                        'coupon_code' => ($settings['coupon_code'] ?? '') ?: null,
+                        'status' => 'QUEUED',
+                        'cycle_key' => $cycle,
+                        'created_at' => now(),
+                    ]);
+                    $claim->update(['winback_log_id' => $log->id]);
+                    $queued++;
+                }
+            });
+
+            return $queued;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Scheduled automatic campaign: discover first, then drain the durable queue. */
+    public static function runAutomaticCampaign(callable $sender, int $limit = 200): array
+    {
+        if (! (bool) (self::getSettings()['is_active'] ?? false)) {
+            return ['discovered' => 0, 'sent' => 0, 'failed' => 0, 'total' => 0];
+        }
+
+        $discovered = self::discoverEligibleRecipients($limit);
+        $result = self::processQueued($sender, $limit);
+
+        return ['discovered' => $discovered] + $result;
     }
 
     /**
@@ -157,50 +223,82 @@ class WinbackAdminService
             ];
         }
 
-        $cutoff = now('Asia/Tehran')->subDays($inactiveDays)->format('Y-m-d H:i:s');
-        $cycle = self::cycleKey($cutoff);
-
-        DB::transaction(function () use ($recipients, $settings, $cycle): void {
+        $queuedCount = 0;
+        DB::transaction(function () use ($recipients, $settings, &$queuedCount): void {
             foreach ($recipients as $row) {
-                WinbackSent::query()->firstOrCreate(
+                $cycle = self::cycleKey((string) $row->last_paid_at);
+                $claim = WinbackSent::query()->firstOrCreate(
                     ['chat_id' => $row->chat_id, 'cycle_key' => $cycle],
                     ['created_at' => now()]
                 );
+                if (! $claim->wasRecentlyCreated) {
+                    continue;
+                }
 
-                WinbackLog::create([
+                $log = WinbackLog::create([
                     'chat_id' => $row->chat_id,
-                    'message' => $settings['message_text'],
+                    'message' => str_replace(
+                        ['{name}', '{نام}'],
+                        e((string) ($row->name ?: 'دوست عزیز')),
+                        (string) $settings['message_text'],
+                    ),
                     'coupon_code' => $settings['coupon_code'] ?: null,
                     'status' => 'QUEUED',
+                    'cycle_key' => $cycle,
                     'created_at' => now(),
                 ]);
+                $claim->update(['winback_log_id' => $log->id]);
+                $queuedCount++;
             }
         });
+
+        Cache::forget(self::STOP_KEY);
+        Cache::put(self::PROGRESS_KEY, [
+            'status' => $queuedCount > 0 ? 'QUEUED' : 'COMPLETED',
+            'total' => $queuedCount,
+            'current' => 0,
+            'sent' => 0,
+            'failed' => 0,
+            'queued' => $queuedCount,
+            'percentage' => 0,
+            'started_at' => null,
+            'finished_at' => $queuedCount > 0 ? null : now()->toIso8601String(),
+        ], now()->addHours(2));
+
+        if ($queuedCount === 0) {
+            return [
+                'success' => true,
+                'status' => 'COMPLETED',
+                'total' => $totalUsers,
+                'queued' => 0,
+                'message' => 'مشتری واجد شرایط جدیدی برای این چرخه وجود ندارد.',
+            ];
+        }
 
         return [
             'success' => true,
             'status' => 'QUEUED',
-            'total' => $totalUsers,
-            'queued' => $totalUsers,
-            'message' => number_format($totalUsers).' پیام در صف ارسال قرار گرفت.',
+            'total' => $queuedCount,
+            'queued' => $queuedCount,
+            'message' => number_format($queuedCount).' پیام در صف ارسال قرار گرفت.',
         ];
     }
 
     /** Cancel every queued message and release the dedup claims they hold. */
     public static function stopCampaign(): int
     {
-        return DB::transaction(function (): int {
+        Cache::put(self::STOP_KEY, true, now()->addHours(2));
+
+        $cancelled = DB::transaction(function (): int {
             $inactiveDays = (int) (self::getSettings()['inactive_days'] ?? 30);
-            $cycle = self::cycleKey(
-                now('Asia/Tehran')->subDays($inactiveDays)->format('Y-m-d H:i:s')
-            );
+            $legacyCycle = self::cycleKey(now('Asia/Tehran')->subDays($inactiveDays)->format('Y-m-d H:i:s'));
 
             $queued = WinbackLog::query()->where('status', 'QUEUED')->get();
 
             foreach ($queued as $log) {
                 WinbackSent::query()
                     ->where('chat_id', $log->chat_id)
-                    ->where('cycle_key', $cycle)
+                    ->where('cycle_key', $log->cycle_key ?: $legacyCycle)
                     ->delete();
             }
 
@@ -208,6 +306,32 @@ class WinbackAdminService
                 ->where('status', 'QUEUED')
                 ->update(['status' => 'CANCELLED']);
         });
+
+        $progress = self::progress();
+        $progress['queued'] = 0;
+        $progress['status'] = $progress['status'] === 'RUNNING' ? 'STOPPING' : 'STOPPED';
+        if ($progress['status'] === 'STOPPED') {
+            $progress['finished_at'] = now()->toIso8601String();
+        }
+        Cache::put(self::PROGRESS_KEY, $progress, now()->addHours(2));
+
+        return $cancelled;
+    }
+
+    /** Live state for the admin progress display. */
+    public static function progress(): array
+    {
+        return Cache::get(self::PROGRESS_KEY, [
+            'status' => 'IDLE',
+            'total' => 0,
+            'current' => 0,
+            'sent' => 0,
+            'failed' => 0,
+            'queued' => self::getQueuedCount(),
+            'percentage' => 0,
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
     }
 
     public static function getRecentLogs(int $limit = 10): array
@@ -233,6 +357,26 @@ class WinbackAdminService
      */
     public static function processQueued(?callable $sender = null, ?int $limit = null): array
     {
+        $lock = Cache::lock('winback:queue:process', 3600);
+        if (! $lock->get()) {
+            return ['sent' => 0, 'failed' => 0, 'total' => 0];
+        }
+
+        try {
+            return self::processQueuedLocked($sender, $limit);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{sent: int, failed: int, total: int} */
+    private static function processQueuedLocked(?callable $sender = null, ?int $limit = null): array
+    {
+        if (Cache::get(self::STOP_KEY, false)) {
+            return ['sent' => 0, 'failed' => 0, 'total' => 0];
+        }
+
+        $totalQueued = WinbackLog::query()->where('status', 'QUEUED')->count();
         $queued = WinbackLog::query()
             ->where('status', 'QUEUED')
             ->orderBy('id')
@@ -241,19 +385,50 @@ class WinbackAdminService
 
         $sent = 0;
         $failed = 0;
+        $progress = self::progress();
+        if (! in_array($progress['status'] ?? 'IDLE', ['QUEUED', 'RUNNING', 'STOPPING'], true)) {
+            $progress = ['total' => $totalQueued, 'current' => 0, 'sent' => 0, 'failed' => 0];
+        }
+        $progress['status'] = 'RUNNING';
+        $progress['total'] = max((int) ($progress['total'] ?? 0), $totalQueued);
+        $progress['started_at'] ??= now()->toIso8601String();
+        $progress['finished_at'] = null;
+        Cache::put(self::PROGRESS_KEY, $progress, now()->addHours(2));
+        $ticketMarkup = app(TicketButtonService::class)->append(null);
 
         foreach ($queued as $log) {
+            if (Cache::get(self::STOP_KEY, false)) {
+                break;
+            }
+
+            // Claim this row before sending. A concurrent stop can cancel every
+            // still-queued row while allowing the one in flight to finish.
+            $claimed = WinbackLog::query()
+                ->whereKey($log->id)
+                ->where('status', 'QUEUED')
+                ->update(['status' => 'SENDING']);
+            if ($claimed !== 1) {
+                continue;
+            }
+
+            $progress['current'] = (int) ($progress['current'] ?? 0) + 1;
+            $progress['queued'] = max(0, $totalQueued - (int) $progress['current']);
+            $progress['percentage'] = (int) round(((int) $progress['current'] / max(1, (int) $progress['total'])) * 100);
+            Cache::put(self::PROGRESS_KEY, $progress, now()->addHours(2));
+
             $payload = [
                 'chat_id' => $log->chat_id,
-                'text' => str_replace(
-                    ['{name}', '{نام}'],
-                    'دوست عزیز',
-                    (string) $log->message
-                ),
+                // New queue rows are personalized at enqueue time; retain a
+                // safe fallback for old rows created before cycle_key existed.
+                'text' => str_replace(['{name}', '{نام}'], 'دوست عزیز', (string) $log->message),
             ];
 
+            if ($ticketMarkup !== null && $ticketMarkup !== '') {
+                $payload['reply_markup'] = $ticketMarkup;
+            }
+
             if ($payload['text'] !== '' && $log->coupon_code) {
-                $payload['text'] .= "\n\n🎁 کد تخفیف بازگشت شما: ".$log->coupon_code;
+                $payload['text'] .= "\n\n🎁 کد تخفیف بازگشت شما: <code>".e((string) $log->coupon_code).'</code>';
             }
 
             $ok = false;
@@ -265,19 +440,44 @@ class WinbackAdminService
                 }
             }
 
-            $log->status = $ok ? 'SENT' : 'FAILED';
-            $log->save();
+            WinbackLog::query()->whereKey($log->id)->where('status', 'SENDING')->update([
+                'status' => $ok ? 'SENT' : 'FAILED',
+            ]);
+
+            if ($ok) {
+                WinbackSent::query()->where('chat_id', $log->chat_id)
+                    ->where('cycle_key', $log->cycle_key)
+                    ->update(['sent_at' => now()]);
+            } else {
+                $inactiveDays = (int) (self::getSettings()['inactive_days'] ?? 30);
+                WinbackSent::query()
+                    ->where('chat_id', $log->chat_id)
+                    ->where('cycle_key', $log->cycle_key ?: self::cycleKey(now('Asia/Tehran')->subDays($inactiveDays)->format('Y-m-d H:i:s')))
+                    ->delete();
+            }
 
             $ok ? $sent++ : $failed++;
+            $progress['sent'] = (int) ($progress['sent'] ?? 0) + ($ok ? 1 : 0);
+            $progress['failed'] = (int) ($progress['failed'] ?? 0) + ($ok ? 0 : 1);
+            Cache::put(self::PROGRESS_KEY, $progress, now()->addHours(2));
         }
+
+        $remaining = self::getQueuedCount();
+        $stopped = (bool) Cache::get(self::STOP_KEY, false);
+        $progress['queued'] = $remaining;
+        $progress['status'] = $stopped ? 'STOPPED' : ($remaining > 0 ? 'QUEUED' : 'COMPLETED');
+        $progress['percentage'] = $progress['status'] === 'COMPLETED' ? 100 : (int) ($progress['percentage'] ?? 0);
+        if (in_array($progress['status'], ['STOPPED', 'COMPLETED'], true)) {
+            $progress['finished_at'] = now()->toIso8601String();
+        }
+        Cache::put(self::PROGRESS_KEY, $progress, now()->addHours(2));
 
         return ['sent' => $sent, 'failed' => $failed, 'total' => $queued->count()];
     }
 
     /**
-     * The dedup key of a churn window: the date part of the activity cutoff,
-     * so a user re-qualifying inside the same window is not queued twice and
-     * a new window opens a fresh cycle (the fork keyed on last-payment date).
+     * The dedup key of a churn window: the date part of the user's last paid
+     * timestamp, exactly as the v8 service does.
      */
     private static function cycleKey(string $cutoff): string
     {

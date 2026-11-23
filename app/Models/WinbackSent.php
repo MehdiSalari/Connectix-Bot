@@ -25,6 +25,7 @@ class WinbackSent extends Model
     {
         return [
             'created_at' => 'datetime',
+            'sent_at' => 'datetime',
         ];
     }
 }

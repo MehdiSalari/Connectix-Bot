@@ -8,6 +8,7 @@ use App\Models\WinbackLog;
 use App\Models\WinbackSent;
 use App\Models\WinbackSetting;
 use App\Services\Notifications\WinbackBotService;
+use App\Services\Telegram\TelegramService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -101,6 +102,9 @@ class WinbackBotTest extends TestCase
         $this->assertSame(1, WinbackLog::query()->count());
         $this->assertSame('SENT', WinbackLog::query()->first()->status);
         $this->assertSame(1, WinbackSent::query()->count());
+        $this->assertStringStartsWith('expiry:', (string) WinbackSent::query()->firstOrFail()->cycle_key);
+        $this->assertSame($result['log_id'], WinbackSent::query()->firstOrFail()->winback_log_id);
+        $this->assertNotNull(WinbackSent::query()->firstOrFail()->sent_at);
 
         $requests = Http::recorded();
         $this->assertCount(1, $requests);
@@ -120,9 +124,28 @@ class WinbackBotTest extends TestCase
         $second = WinbackBotService::trigger('chat-1', $client);
 
         $this->assertTrue($first['ok']);
-        $this->assertTrue($second['ok']);
+        $this->assertFalse($second['ok']);
         $this->assertSame(2, WinbackLog::query()->count());
+        $this->assertSame('SKIPPED', WinbackLog::query()->orderByDesc('id')->firstOrFail()->status);
         $this->assertSame(1, WinbackSent::query()->count());
+        $this->assertCount(1, Http::recorded());
+    }
+
+    public function test_failed_trigger_releases_its_expiry_cycle_claim(): void
+    {
+        $telegram = \Mockery::mock(TelegramService::class);
+        $telegram->shouldReceive('sendMessage')->once()->andReturn(['ok' => false, 'description' => 'rejected']);
+        $this->app->instance(TelegramService::class, $telegram);
+        $client = [
+            'id' => 'chat-2', 'chat_id' => 'chat-2', 'username' => 'Client Two',
+            'expire_date' => '2030-02-01 23:59', 'days_left' => 1,
+        ];
+
+        $result = WinbackBotService::trigger('chat-2', $client);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame(0, WinbackSent::query()->count());
+        $this->assertSame('FAILED', WinbackLog::query()->firstOrFail()->status);
     }
 
     public function test_settings_proxies_admin_service(): void

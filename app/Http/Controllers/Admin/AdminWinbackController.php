@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Services\Telegram\TelegramService;
 use App\Services\Winback\WinbackAdminService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -44,6 +46,32 @@ class AdminWinbackController extends Controller
                 } elseif ($action === 'start') {
                     $result = $this->winbackService->startCampaign(auth('admin')->id());
 
+                    if ($result['success'] && $result['queued'] > 0) {
+                        // Match v8's "send now" action: the response is sent
+                        // first, then this request drains the queue in its
+                        // termination phase. The automatic-cron setting is
+                        // deliberately not changed by a manual run.
+                        app()->terminating(static function (): void {
+                            if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+                                @session_write_close();
+                            }
+                            @ignore_user_abort(true);
+
+                            WinbackAdminService::processQueued(static function (array $payload): bool {
+                                $response = app(TelegramService::class)->sendMessage(
+                                    (string) $payload['chat_id'],
+                                    (string) $payload['text'],
+                                    array_filter([
+                                        'parse_mode' => 'HTML',
+                                        'reply_markup' => $payload['reply_markup'] ?? null,
+                                    ], static fn ($value): bool => $value !== null && $value !== ''),
+                                );
+
+                                return (bool) ($response['ok'] ?? false);
+                            });
+                        });
+                    }
+
                     $actionMsg = ['type' => $result['success'] ? 'success' : 'error', 'text' => $result['message']];
                 } elseif ($action === 'stop') {
                     $cancelled = $this->winbackService->stopCampaign();
@@ -68,6 +96,21 @@ class AdminWinbackController extends Controller
             'queued' => $queued,
             'eligible' => $eligible,
             'logs' => $this->winbackService->getRecentLogs(15),
+        ]);
+    }
+
+    public function progress(): JsonResponse
+    {
+        return response()->json(WinbackAdminService::progress());
+    }
+
+    public function stop(): JsonResponse
+    {
+        $cancelled = $this->winbackService->stopCampaign();
+
+        return response()->json([
+            'cancelled' => $cancelled,
+            'progress' => WinbackAdminService::progress(),
         ]);
     }
 }

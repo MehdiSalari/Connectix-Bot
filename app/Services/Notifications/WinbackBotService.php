@@ -135,19 +135,32 @@ class WinbackBotService
 
             $cycle = self::cycleKey($client);
 
-            WinbackSent::query()->updateOrInsert(
+            $claim = WinbackSent::query()->firstOrCreate(
                 ['chat_id' => $chatId, 'cycle_key' => $cycle],
                 ['created_at' => now()]
             );
+            if (! $claim->wasRecentlyCreated) {
+                $log->status = 'SKIPPED';
+                $log->save();
+
+                return ['ok' => false, 'log_id' => $log->id, 'error' => 'این چرخه قبلاً ارسال شده است.'];
+            }
+            $claim->update(['winback_log_id' => $log->id]);
 
             $sent = self::send($chatId, $text);
 
             $log->status = $sent ? 'SENT' : 'FAILED';
             $log->save();
+            if ($sent) {
+                WinbackSent::query()->where('chat_id', $chatId)->where('cycle_key', $cycle)
+                    ->update(['sent_at' => now()]);
+            } else {
+                WinbackSent::query()->where('chat_id', $chatId)->where('cycle_key', $cycle)->delete();
+            }
 
             return ['ok' => $sent, 'log_id' => $log->id, 'error' => null];
         } catch (\Throwable $e) {
-            return ['ok' => false, 'log_id' => null, 'error' => $e->getMessage()];
+            return ['ok' => false, 'log_id' => null, 'error' => 'ارسال پیام انجام نشد.'];
         }
     }
 
@@ -169,9 +182,12 @@ class WinbackBotService
         $expires = JalaliCalendar::parseTimestamp($client['expire_date'] ?? '');
 
         if ($expires === null) {
-            return (string) ($client['chat_id'] ?? '');
+            return 'expiry:'.(string) ($client['chat_id'] ?? '');
         }
 
-        return substr($expires, 0, 10);
+        // This expiry reminder is a separate workflow from the admin
+        // past-paying-customer campaign, which keys WinbackSent by last-paid
+        // date. Namespacing prevents one workflow from suppressing the other.
+        return 'expiry:'.substr($expires, 0, 10);
     }
 }

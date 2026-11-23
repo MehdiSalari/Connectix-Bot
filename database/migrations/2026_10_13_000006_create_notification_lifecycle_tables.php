@@ -41,6 +41,9 @@ return new class extends Migration
 
     private function createNotificationSettings(): void
     {
+        if (Schema::hasTable('notification_settings')) {
+            return;
+        }
         Schema::create('notification_settings', function (Blueprint $table): void {
             $table->id();
             $table->boolean('is_active')->default(true);
@@ -54,6 +57,9 @@ return new class extends Migration
 
     private function createPlanNotificationsSent(): void
     {
+        if (Schema::hasTable('plan_notifications_sent')) {
+            return;
+        }
         Schema::create('plan_notifications_sent', function (Blueprint $table): void {
             $table->id();
             $table->string('client_id');
@@ -69,6 +75,9 @@ return new class extends Migration
 
     private function createWinbackSettings(): void
     {
+        if (Schema::hasTable('winback_settings')) {
+            return;
+        }
         Schema::create('winback_settings', function (Blueprint $table): void {
             $table->id();
             $table->boolean('is_active')->default(false);
@@ -82,6 +91,9 @@ return new class extends Migration
 
     private function createWinbackLogs(): void
     {
+        if (Schema::hasTable('winback_logs')) {
+            return;
+        }
         Schema::create('winback_logs', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id');
@@ -94,6 +106,9 @@ return new class extends Migration
 
     private function createWinbackSent(): void
     {
+        if (Schema::hasTable('winback_sent')) {
+            return;
+        }
         Schema::create('winback_sent', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id');
@@ -109,6 +124,9 @@ return new class extends Migration
 
     private function createWelcomeCreditLog(): void
     {
+        if (Schema::hasTable('welcome_credit_log')) {
+            return;
+        }
         Schema::create('welcome_credit_log', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id')->unique();
@@ -119,6 +137,9 @@ return new class extends Migration
 
     private function createCouponRestrictions(): void
     {
+        if (Schema::hasTable('coupon_restrictions')) {
+            return;
+        }
         Schema::create('coupon_restrictions', function (Blueprint $table): void {
             $table->string('coupon_code', 100)->primary();
             // Local usage cap; the remote Connectix API handles expiry itself.
