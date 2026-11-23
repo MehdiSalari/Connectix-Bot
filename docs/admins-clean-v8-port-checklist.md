@@ -143,7 +143,7 @@
 - [~] **P7.3** `vendor/bin/pint --test` و `git diff --check` موفق؛ `composer validate --no-check-publish` موفق. `composer audit` به‌علت timeout اتصال Packagist انجام نشد؛ npm audit نیز تا نصب وابستگی‌ها اجرا نشده است.
 - [ ] **P7.4** `node_modules` موجود نیست؛ `npm run build` اجرا نشد. نصب lockfile و build باید در محیط دارای دسترسی package registry انجام شود.
 - [~] **P7.5** سه سند الزامی (`admins-clean-v8-feature-matrix.md`, `admins-clean-v8-port-checklist.md`, `feature-port-checklist.md`) با evidence و محدودیت‌ها sync شدند؛ راهنمای کامل production Cron/Backup/Restore و feature-port.md هنوز نیازمند تکمیل است.
-- [~] **P7.6** milestoneهای کد در commitهای مستقل ثبت شدند؛ سه سند پس از اصلاح ادعاهای تاریخی/متناقض در commit مستندات ثبت می‌شوند. Git status نهایی و hash/file list در گزارش ثبت می‌شود؛ Push انجام نمی‌شود.
+- [x] **P7.6** milestoneهای کد و مستندات در commitهای مستقل ثبت شدند؛ هر commit فقط فایل‌های scope خود را stage کرده و cached names/stat/check و secret scan پیش از ثبت بررسی شده است. hash و file list از Git قابل بازیابی است؛ هیچ Push/Deploy انجام نشده است.
 - [ ] **P7.7** تست Smoke روی محیط staging و تأیید دستی مسیرهای حساس قبل از Production.
 
 ## قواعد اجرای موج‌ها
