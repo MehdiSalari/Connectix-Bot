@@ -25,6 +25,7 @@ class Bundle extends Model
             'used_bytes' => 'integer',
             'last_sync' => 'integer',
             'cache_at' => 'integer',
+            'slug_changed_at' => 'datetime',
         ];
     }
 

@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace App\Telegram\Handlers;
 
+use App\Models\Bundle;
 use App\Models\Client;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Features\AutoRenewService;
 use App\Services\Features\ExtraTrafficService;
+use App\Services\Panels\BundleService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\SubscriptionQrDeliveryService;
 use App\Services\Telegram\TelegramService;
+use App\Services\User\UserStateService;
 use App\Telegram\Contracts\UpdateHandler;
 use App\Telegram\TelegramUpdate;
 
@@ -47,6 +50,8 @@ class AccountHandler implements UpdateHandler
         private readonly SubscriptionQrDeliveryService $qrDelivery,
         private readonly ExtraTrafficService $extraTraffic,
         private readonly AutoRenewService $autoRenew,
+        private readonly BundleService $bundles,
+        private readonly UserStateService $state,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -59,12 +64,26 @@ class AccountHandler implements UpdateHandler
 
         return $data === self::MENU
             || str_starts_with($data, self::DETAIL_PREFIX)
-            || str_starts_with($data, self::QR_PREFIX);
+            || str_starts_with($data, self::QR_PREFIX)
+            || str_starts_with($data, 'bslug_');
     }
 
     public function handle(TelegramUpdate $update, User $user): void
     {
         $data = (string) $update->callbackData();
+
+        if (str_starts_with($data, 'bslug_cancel_')) {
+            $this->state->clear($user);
+            $this->showDetail($update, $user, substr($data, strlen('bslug_cancel_')));
+
+            return;
+        }
+
+        if (str_starts_with($data, 'bslug_')) {
+            $this->showSlugPrompt($update, $user, substr($data, strlen('bslug_')));
+
+            return;
+        }
 
         if ($data === self::MENU) {
             $this->showList($update, $user);
@@ -173,8 +192,18 @@ class AccountHandler implements UpdateHandler
         $action = $activePlan
             ? ['text' => '📆 | رزرو اشتراک جدید برای این اکانت', 'callback_data' => 'renew_acc:'.$username.':accounts']
             : ['text' => '🛒 | خرید اشتراک برای این اکانت', 'callback_data' => 'renew_acc:'.$username.':accounts'];
+        $bundleId = BundleService::bundleIdOf((string) $clientId);
+        $canChangeBundleSlug = $bundleId !== null && Bundle::query()
+            ->whereKey($bundleId)
+            ->where('chat_id', (string) $user->chat_id)
+            ->where('status', '<>', 'manual_review')
+            ->exists();
 
         $rows = [
+            ...($canChangeBundleSlug ? [[[
+                'text' => '✏️ | تغییر آدرس لینک اشتراک',
+                'callback_data' => 'bslug_'.$clientId,
+            ]]] : []),
             ...(! empty($data['subscription_link']) ? [[[
                 'text' => '🔳 | نمایش QR کد اتصال',
                 'callback_data' => self::QR_PREFIX.$clientId,
@@ -195,6 +224,39 @@ class AccountHandler implements UpdateHandler
         ];
 
         $this->render($update, $user, $this->detailText($data, $activePlan, $queuedPlans), $rows);
+    }
+
+    /** Ask the owner to choose a new, non-guessable Bundle subscription slug. */
+    private function showSlugPrompt(TelegramUpdate $update, User $user, string $clientId): void
+    {
+        $bundleId = BundleService::bundleIdOf($clientId);
+        $bundle = $bundleId !== null
+            ? Bundle::query()->whereKey($bundleId)->where('chat_id', (string) $user->chat_id)->where('status', '<>', 'manual_review')->first()
+            : null;
+
+        if ($bundle === null) {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'این سرویس برای تغییر آدرس در دسترس نیست.');
+
+            return;
+        }
+
+        $this->state->set($user, [
+            'action' => 'bundle_slug',
+            'step' => 'slug',
+            'client_id' => $clientId,
+        ]);
+        $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'در حال آماده‌سازی تغییر آدرس...');
+
+        $url = $this->bundles->subscriptionUrl($bundle);
+        $text = "✏️ <b>تغییر آدرس لینک اشتراک</b>\n\n"
+            .($url !== '' ? "آدرس فعلی:\n<code>".e($url)."</code>\n\n" : '')
+            .'نام جدید را بفرستید (۴ تا ۳۲ کاراکتر؛ فقط حروف کوچک انگلیسی، عدد، _ و -). برای بازگشت به آدرس اولیه، علامت <code>-</code> را بفرستید. یک کد تصادفی به انتهای آدرس افزوده می‌شود تا لینک قابل حدس‌زدن نباشد.\n\n'
+            .'با تغییر آدرس، اعتبار لینک‌های قبلی و لینک مستقیم پنل‌ها نیز تغییر می‌کند.';
+
+        $this->render($update, $user, $text, [[[
+            'text' => '❌ انصراف',
+            'callback_data' => 'bslug_cancel_'.$clientId,
+        ]]]);
     }
 
     /** Send the account subscription as a locally generated QR, never via a public image API. */

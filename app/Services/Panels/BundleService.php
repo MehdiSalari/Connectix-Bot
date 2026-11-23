@@ -254,13 +254,28 @@ class BundleService
         if ($slug !== '' && preg_match('/^[a-z0-9][a-z0-9_-]{3,31}$/', $slug) !== 1) {
             throw new PanelDriverException('آدرس باید ۴ تا ۳۲ کاراکتر و شامل حروف کوچک انگلیسی، عدد، _ یا - باشد.', 422);
         }
-        if ($slug !== '' && Bundle::query()->where('id', '<>', $bundle->id)->where(function ($query) use ($slug): void {
-            $query->where('slug', $slug)->orWhere('token', $slug);
-        })->exists()) {
-            throw new PanelDriverException('این آدرس اشتراک قبلاً استفاده شده است.', 409);
-        }
+        $bundle = DB::transaction(function () use ($bundle, $slug): Bundle {
+            $locked = Bundle::query()->with('members')->lockForUpdate()->find($bundle->id);
+            if ($locked === null || $locked->status === 'manual_review') {
+                throw new PanelDriverException('این سرویس در بررسی دستی است و تغییر آدرس مجاز نیست.', 409, true);
+            }
+            if ($locked->slug_changed_at !== null && $locked->slug_changed_at->greaterThan(now()->subSeconds(120))) {
+                throw new PanelDriverException('آدرس را به‌تازگی تغییر داده‌اید؛ چند دقیقه بعد دوباره تلاش کنید.', 429);
+            }
+            if ($slug !== '' && Bundle::query()->where('id', '<>', $locked->id)->where(function ($query) use ($slug): void {
+                $query->where('slug', $slug)->orWhere('token', $slug);
+            })->exists()) {
+                throw new PanelDriverException('این آدرس اشتراک قبلاً استفاده شده است؛ یکی دیگر انتخاب کنید.', 409);
+            }
 
-        $bundle->forceFill(['slug' => $slug !== '' ? $slug : null, 'cache_at' => 0])->save();
+            $locked->forceFill([
+                'slug' => $slug !== '' ? $slug : null,
+                'slug_changed_at' => now(),
+                'cache_at' => 0,
+            ])->save();
+
+            return $locked;
+        });
         $rotated = 0;
         $unsupported = 0;
         foreach ($bundle->members as $member) {

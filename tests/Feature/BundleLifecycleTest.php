@@ -213,6 +213,13 @@ class BundleLifecycleTest extends TestCase
         $this->assertSame(0, $result['unsupported']);
         $this->assertStringContainsString('/bundle-subscription/my-service-aaaaaaaaaa', $result['url']);
         $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'slug' => 'my-service', 'cache_at' => 0]);
+        try {
+            (new BundleService($panels, $mapping))->setSlug('BN'.$bundle->id, 'second-service');
+            $this->fail('A second slug change inside the v8 cooldown window must be rejected.');
+        } catch (PanelDriverException $exception) {
+            $this->assertSame(429, $exception->getCode());
+        }
+        $this->assertSame('my-service', $bundle->fresh()->slug);
         $this->assertSame(404, (new BundleService($panels, $mapping))->subscriptionResponse('my-service-bbbbbbbbbb')->getStatusCode());
     }
 

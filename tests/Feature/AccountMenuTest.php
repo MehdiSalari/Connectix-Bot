@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Bundle;
 use App\Models\Client;
 use App\Models\Panel;
 use App\Models\User;
+use App\Services\User\UserStateService;
 use App\Telegram\HandlerRegistry;
 use App\Telegram\Handlers\AccountHandler;
 use App\Telegram\TelegramUpdate;
@@ -266,6 +268,32 @@ class AccountMenuTest extends TestCase
 
         $this->assertSame('این اکانت به حساب تلگرام شما متصل نیست.', $this->lastAlert());
         $this->assertSame([], $this->sentMessages());
+    }
+
+    public function test_bundle_detail_offers_owner_only_slug_change_and_prompts_for_the_next_message(): void
+    {
+        $user = $this->makeUser();
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('b', 32),
+            'username' => 'bundle-user',
+            'chat_id' => (string) $user->chat_id,
+            'plan_id' => 1,
+            'primary_panel_id' => 1,
+            'plan_title' => 'Gold',
+            'total_bytes' => 1000,
+            'expire_ts' => now()->addDay()->timestamp,
+            'devices' => 2,
+            'status' => 'active',
+        ]);
+        $this->makeClient($user, 'BN'.$bundle->id, 'bundle-user');
+
+        $this->handle('showClient_BN'.$bundle->id, $user);
+        $this->assertContains('✏️ | تغییر آدرس لینک اشتراک|bslug_BN'.$bundle->id, $this->labels());
+
+        $this->handle('bslug_BN'.$bundle->id, $user);
+        $this->assertStringContainsString('تغییر آدرس لینک اشتراک', $this->lastMessage());
+        $this->assertContains('❌ انصراف|bslug_cancel_BN'.$bundle->id, $this->labels());
+        $this->assertSame('bundle_slug', app(UserStateService::class)->get($user)['action'] ?? null);
     }
 
     // -----------------------------------------------------------------

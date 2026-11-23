@@ -63,6 +63,7 @@ class PlanService
         private readonly ConnectixService $connectix,
         private readonly PanelSettingsService $settings,
         private readonly ?LocalPanelAccountService $localPanels = null,
+        private readonly ?PlanVisibilityService $visibility = null,
     ) {}
 
     // -----------------------------------------------------------------
@@ -156,7 +157,7 @@ class PlanService
     public function plansForGroup(string $groupName): array
     {
         return array_values(array_filter(
-            $this->allPlans(),
+            $this->visiblePlans(),
             fn (array $plan): bool => $this->planMatchesGroup($plan, $groupName),
         ));
     }
@@ -171,7 +172,7 @@ class PlanService
     public function freeTrialPlans(): array
     {
         return array_values(array_filter(
-            $this->allPlans(),
+            $this->visiblePlans(),
             fn (array $plan): bool => ($plan['is_displayed_in_robot'] ?? false) == true
                 && ($plan['type'] ?? '') === 'Free',
         ));
@@ -215,7 +216,7 @@ class PlanService
             }
         }
 
-        $plans = $this->allPlans();
+        $plans = $this->visiblePlans();
 
         $result = [];
 
@@ -296,6 +297,18 @@ class PlanService
         }
 
         return null;
+    }
+
+    /**
+     * Customer-facing catalogue only. Admins, settlement and existing-account
+     * renewal lookups continue using allPlans()/sellablePlans(), so hiding a plan
+     * never invalidates an already-owned subscription.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function visiblePlans(): array
+    {
+        return ($this->visibility ?? app(PlanVisibilityService::class))->filter($this->allPlans());
     }
 
     /**
