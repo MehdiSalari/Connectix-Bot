@@ -285,6 +285,42 @@ class TelegramGatewayTest extends TestCase
         $this->assertSame(1, HandlingHandler::$calls);
     }
 
+    public function test_the_channel_gate_lets_a_restricted_user_through_when_telegram_says_they_are_still_a_member(): void
+    {
+        config(['connectix_bot.active' => true, 'connectix_bot.force_channel_join' => true]);
+        config(['connectix_bot.telegram_channel_id' => '-100123']);
+
+        $this->fakeHttp([
+            'https://api.telegram.org/*getChatMember*' => Http::response([
+                'ok' => true,
+                'result' => ['status' => 'restricted', 'is_member' => true],
+            ], 200),
+        ], withProfile: false);
+
+        $this->gateway([AlwaysHandles::class])->handle(TelegramUpdate::fromArray($this->startUpdate()));
+
+        $this->assertDatabaseHas('users', ['chat_id' => '555']);
+        $this->assertSame(1, HandlingHandler::$calls);
+    }
+
+    public function test_the_channel_gate_still_blocks_a_restricted_user_who_is_not_a_member(): void
+    {
+        config(['connectix_bot.active' => true, 'connectix_bot.force_channel_join' => true]);
+        config(['connectix_bot.telegram_channel_id' => '-100123']);
+
+        $this->fakeHttp([
+            'https://api.telegram.org/*getChatMember*' => Http::response([
+                'ok' => true,
+                'result' => ['status' => 'restricted', 'is_member' => false],
+            ], 200),
+        ], withProfile: false);
+
+        $this->gateway([AlwaysHandles::class])->handle(TelegramUpdate::fromArray($this->startUpdate()));
+
+        $this->assertDatabaseMissing('users', ['chat_id' => '555']);
+        $this->assertSame(0, HandlingHandler::$calls);
+    }
+
     /**
      * A Telegram outage must not lock every user out of the bot.
      */

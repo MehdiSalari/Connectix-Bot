@@ -307,9 +307,10 @@ class TelegramService
     /**
      * Membership status of a user inside a chat.
      *
-     * Legacy `checkUserChannelJoin()` treats member, administrator and creator
-     * as joined and everything else (including `left` and `restricted`) as not
-     * joined.
+     * Telegram also returns `restricted` for users who are still members but
+     * have limited permissions. The `is_member` flag is authoritative for
+     * that status; treating every restricted user as absent incorrectly blocks
+     * them at the forced-channel gate.
      */
     public function isChatMember(int|string $chatId, int|string $userId): bool
     {
@@ -320,7 +321,11 @@ class TelegramService
 
         $status = $result['status'] ?? null;
 
-        return in_array($status, ['member', 'administrator', 'creator'], true);
+        if (in_array($status, ['member', 'administrator', 'creator'], true)) {
+            return true;
+        }
+
+        return $status === 'restricted' && ($result['is_member'] ?? false) === true;
     }
 
     // ---------------------------------------------------------------------

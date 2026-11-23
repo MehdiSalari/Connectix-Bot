@@ -29,7 +29,10 @@ class MessageFactory
     public function make(string $key, array $variables = []): string
     {
         return match ($key) {
-            'welcome_message' => $this->settings->message('welcome_text'),
+            // The v8 installer shipped this default even when no reseller
+            // welcome text had been configured. Keep /start and the home menu
+            // usable on fresh or partially migrated installations.
+            'welcome_message' => $this->settings->message('welcome_text', 'به ربات خوش آمدید!'),
             'support' => $this->settings->message('contact_support'),
             'faq' => $this->settings->message('questions_and_answers'),
             'test_created' => $this->settings->message(

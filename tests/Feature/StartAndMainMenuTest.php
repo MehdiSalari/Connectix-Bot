@@ -162,9 +162,8 @@ class StartAndMainMenuTest extends TestCase
             $user,
         );
 
-        // With the panel disabled and no local override the welcome text is
-        // empty, which is what an unbranded install renders.
-        $this->assertSame([''], $this->sentMessages());
+        // An unbranded install uses the same welcome text shipped by v8.
+        $this->assertSame(['به ربات خوش آمدید!'], $this->sentMessages());
 
         $labels = $this->labelsAndCallbacks($this->lastKeyboard());
 
@@ -188,7 +187,7 @@ class StartAndMainMenuTest extends TestCase
         $this->assertTrue($handler->supports($update, $user));
         $handler->handle($update, $user);
 
-        $this->assertSame([''], $this->sentMessages());
+        $this->assertSame(['به ربات خوش آمدید!'], $this->sentMessages());
         Http::assertSent(static function (Request $request): bool {
             if (! str_contains($request->url(), 'sendMessage')) {
                 return false;
@@ -441,6 +440,15 @@ class StartAndMainMenuTest extends TestCase
         $this->app->make(StartHandler::class)->handle($this->update('/start'), $user);
 
         $this->assertSame(['به Acme VPN خوش آمدید'], $this->sentMessages());
+    }
+
+    public function test_start_uses_the_legacy_default_when_no_welcome_text_is_configured(): void
+    {
+        $user = $this->makeUser();
+
+        $this->app->make(StartHandler::class)->handle($this->update('/start'), $user);
+
+        $this->assertSame(['به ربات خوش آمدید!'], $this->sentMessages());
     }
 
     public function test_the_buy_message_carries_the_branded_app_name(): void
