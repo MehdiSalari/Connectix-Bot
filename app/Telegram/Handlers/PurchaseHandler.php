@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\ClientProvisioner;
+use App\Services\Purchase\PaymentMethodsScreenService;
 use App\Services\Purchase\PurchaseService;
 use App\Services\Shop\FlashSaleBotService;
 use App\Services\Telegram\MessageFactory;
@@ -41,6 +42,7 @@ class PurchaseHandler implements UpdateHandler
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly PurchaseService $purchase,
+        private readonly PaymentMethodsScreenService $paymentMethods,
         private readonly PaymentService $payments,
         private readonly WalletService $wallets,
         private readonly PlanService $plans,
@@ -63,7 +65,9 @@ class PurchaseHandler implements UpdateHandler
             || str_starts_with($data, 'buy_plan:')
             || str_starts_with($data, 'pay_card:')
             || str_starts_with($data, 'pay_wallet:')
-            || str_starts_with($data, 'discount_set:');
+            || str_starts_with($data, 'discount_set:')
+            || str_starts_with($data, 'pay_methods:')
+            || str_starts_with($data, 'pay_couponoff:');
     }
 
     public function handle(TelegramUpdate $update, User $user): void
@@ -79,6 +83,8 @@ class PurchaseHandler implements UpdateHandler
             str_starts_with($data, 'pay_card:') => $this->beginCardPayment($update, $user, $this->argument($data)),
             str_starts_with($data, 'discount_set:') => $this->askForCoupon($update, $user, $this->argument($data)),
             str_starts_with($data, 'pay_wallet:') => $this->payWithWallet($update, $user, $this->argument($data)),
+            str_starts_with($data, 'pay_methods:') => $this->showPaymentMethodsAgain($update, $user),
+            str_starts_with($data, 'pay_couponoff:') => $this->removeCouponAndShowMethods($update, $user),
             default => null,
         };
     }
@@ -294,27 +300,27 @@ class PurchaseHandler implements UpdateHandler
         $this->purchase->choosePlan($user, $plan);
 
         $state = $this->state->get($user) ?? [];
+        $state['coupon_flow'] = true;
+        $state['back_cb'] = 'buy_count:'.(string) ($plan['count_of_devices'] ?? '');
+        $this->state->set($user, $state);
 
-        $title = (string) ($this->plans->parsePlanTitle((string) ($plan['title'] ?? ''))['text'] ?? '');
-        $price = number_format($this->purchase->amountDue($state));
+        $screen = $this->paymentMethods->build($user, $state);
+        $this->render($update, $user, $screen['text'], $screen['rows']);
+    }
 
-        $account = (string) ($state['acc'] ?? UserStateService::ACC_NEW);
-        $label = $account === UserStateService::ACC_NEW
-            ? 'خرید اکانت جدید'
-            : 'تمدید اکانت '.$account;
+    /** Re-open the payment-method screen after a cancelled coupon entry. */
+    private function showPaymentMethodsAgain(TelegramUpdate $update, User $user): void
+    {
+        $screen = $this->paymentMethods->build($user, $this->state->get($user) ?? []);
+        $this->render($update, $user, $screen['text'], $screen['rows']);
+    }
 
-        $text = "📝 اطلاعات اکانت شما\n\n📧 {$label}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان".$this->purchase->saleLine($state)."\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
-
-        $rows = [
-            [['text' => '💳 | کارت به کارت', 'callback_data' => 'pay_card:'.$price]],
-            [['text' => $this->purchase->walletLabel($user), 'callback_data' => 'pay_wallet:'.$price]],
-            [
-                ['text' => '🏡 | خانه', 'callback_data' => 'main_menu'],
-                ['text' => '↪️ | بازگشت', 'callback_data' => 'buy_count:'.(string) ($plan['count_of_devices'] ?? '')],
-            ],
-        ];
-
-        $this->render($update, $user, $text, $rows);
+    /** Remove an applied coupon and return to the original invoice amount. */
+    private function removeCouponAndShowMethods(TelegramUpdate $update, User $user): void
+    {
+        $state = $this->purchase->removeCoupon($user);
+        $screen = $this->paymentMethods->build($user, $state);
+        $this->render($update, $user, $screen['text'], $screen['rows']);
     }
 
     // -----------------------------------------------------------------
@@ -334,6 +340,14 @@ class PurchaseHandler implements UpdateHandler
         $expectedPrice = $this->purchase->amountDue($state);
         $callbackPrice = (int) str_replace(',', '', $price);
 
+        if (! $this->paymentMethods->cardToCardEnabled()) {
+            $this->telegram->answerCallbackQueryQuietly($update->callbackId(), 'پرداخت کارت‌به‌کارت غیرفعال است.');
+            $screen = $this->paymentMethods->build($user, $state);
+            $this->render($update, $user, $screen['text'], $screen['rows']);
+
+            return;
+        }
+
         if ($expectedPrice <= 0 || $callbackPrice !== $expectedPrice) {
             $this->telegram->answerCallbackQueryQuietly(
                 $update->callbackId(),
@@ -349,10 +363,11 @@ class PurchaseHandler implements UpdateHandler
         $formattedPrice = number_format($expectedPrice);
         $text = $this->messages->make('card', ['amount' => $formattedPrice]);
 
-        $rows = [
-            [['text' => '🎟 | وارد کردن کد تخفیف', 'callback_data' => 'discount_set:'.$formattedPrice]],
-            [['text' => '❌ | انصراف', 'callback_data' => 'main_menu']],
-        ];
+        $rows = [];
+        if (empty($state['coupon_code']) && $this->paymentMethods->couponsAllowed($user)) {
+            $rows[] = [['text' => '🎟 | وارد کردن کد تخفیف', 'callback_data' => 'discount_set:'.$formattedPrice]];
+        }
+        $rows[] = [['text' => '❌ | انصراف', 'callback_data' => 'main_menu']];
 
         $this->render($update, $user, $text, $rows);
     }
@@ -369,9 +384,10 @@ class PurchaseHandler implements UpdateHandler
 
         $this->purchase->askForCoupon($user);
 
-        $rows = [
-            [['text' => '❌ | انصراف', 'callback_data' => 'pay_card:'.(string) ($state['price'] ?? $price)]],
-        ];
+        $cancelCallback = ! empty($state['coupon_flow'])
+            ? 'pay_methods:0'
+            : 'pay_card:'.(string) ($state['price'] ?? $price);
+        $rows = [[['text' => '❌ | انصراف', 'callback_data' => $cancelCallback]]];
 
         $this->render($update, $user, '🎟 کد تخفیف خود را وارد کنید:', $rows);
     }
@@ -468,7 +484,7 @@ class PurchaseHandler implements UpdateHandler
             return;
         }
 
-        $payment = DB::transaction(function () use ($user, $clientId, $plan, $amount): ?Payment {
+        $payment = DB::transaction(function () use ($user, $clientId, $plan, $amount, $state): ?Payment {
             $wallet = $this->wallets->decreaseIfAffordable($user->chat_id, $amount);
 
             if ($wallet === null) {
@@ -487,6 +503,7 @@ class PurchaseHandler implements UpdateHandler
                 // the debit is what makes it payable. Provisioning then
                 // decides it.
                 status: null,
+                coupon: isset($state['coupon_code']) ? (string) $state['coupon_code'] : null,
             );
         });
 

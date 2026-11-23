@@ -71,10 +71,12 @@ class AdminSettingsTest extends TestCase
             'welcome_message' => 'سلام',
             'support_message' => 'پشتیبانی',
             'faq_message' => 'سوالات',
+            'guide_intro' => 'مقدمه آموزش',
             'free_trial_message' => 'تست',
             'bank' => 'blu',
             'bot_notice' => '1',
             'test' => '1',
+            'guide_enabled' => '1',
             'bot_active' => '1',
             'force_channel_join' => '0',
         ], $overrides);
@@ -102,6 +104,7 @@ class AdminSettingsTest extends TestCase
 
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'app_name', 'setting_value' => 'Nord VPN']);
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'messages.welcome_text', 'setting_value' => 'سلام']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'messages.guide_intro', 'setting_value' => 'مقدمه آموزش']);
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'bank.name', 'setting_value' => 'blu']);
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'bot_active', 'setting_value' => '1']);
     }
@@ -116,8 +119,10 @@ class AdminSettingsTest extends TestCase
 
         $this->assertSame('Nord VPN', $settings->appName());
         $this->assertSame('سلام', $settings->message('welcome_text'));
+        $this->assertSame('مقدمه آموزش', $settings->message('guide_intro'));
         $this->assertSame('blu', app(SmsPaymentService::class)->bankName());
         $this->assertTrue($settings->flag('connectix_bot.active', 'bot_active', true));
+        $this->assertTrue($settings->flag('connectix_bot.guide_enabled', 'guide_enabled', true));
     }
 
     public function test_clearing_a_field_removes_the_override(): void
@@ -140,7 +145,7 @@ class AdminSettingsTest extends TestCase
 
     public function test_a_toggle_on_the_page_turns_the_flag_off(): void
     {
-        $payload = $this->settingsPayload(['test' => '0', 'bot_active' => '0']);
+        $payload = $this->settingsPayload(['test' => '0', 'bot_active' => '0', 'guide_enabled' => '0']);
 
         $this->actingAs($this->makeAdmin(), 'admin')
             ->post(route('admin.settings.update'), $payload)
@@ -150,6 +155,7 @@ class AdminSettingsTest extends TestCase
 
         $this->assertFalse($settings->flag('connectix_bot.test_enabled', 'test', true));
         $this->assertFalse($settings->flag('connectix_bot.active', 'bot_active', true));
+        $this->assertFalse($settings->flag('connectix_bot.guide_enabled', 'guide_enabled', true));
     }
 
     public function test_force_channel_join_requires_the_numeric_channel_id(): void

@@ -84,6 +84,7 @@ class AdminPermissionService
             'buttons' => 'دکمه‌های صفحه اصلی',
             'emojis' => 'ایموجی‌های پرمیوم',
             'channel_post' => 'ارسال پست به کانال',
+            'guides' => 'آموزش و سؤالات متداول',
             'appearance' => 'ظاهر و تم',
             'broadcast' => 'پیام همگانی',
             'winback' => 'بازگشت مشتری',
@@ -164,7 +165,7 @@ class AdminPermissionService
             'admin.features.' => 'features',
             'admin.monitoring.' => 'monitoring',
             'admin.settings.' => 'features',
-            'admin.guides.' => 'features',
+            'admin.guides.' => 'guides',
         ];
 
         foreach ($prefixes as $prefix => $permission) {

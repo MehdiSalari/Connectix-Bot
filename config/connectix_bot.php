@@ -82,6 +82,7 @@ return [
     'active' => (bool) env('CONNECTIX_BOT_ACTIVE', true),
     'test_enabled' => (bool) env('CONNECTIX_BOT_TEST_ENABLED', true),
     'force_channel_join' => (bool) env('CONNECTIX_BOT_FORCE_CHANNEL_JOIN', false),
+    'guide_enabled' => (bool) env('CONNECTIX_BOT_GUIDE_ENABLED', true),
 
     /*
     |--------------------------------------------------------------------------
@@ -237,6 +238,7 @@ return [
         'welcome_text' => env('CONNECTIX_BOT_MESSAGE_WELCOME', ''),
         'contact_support' => env('CONNECTIX_BOT_MESSAGE_SUPPORT', ''),
         'questions_and_answers' => env('CONNECTIX_BOT_MESSAGE_FAQ', ''),
+        'guide_intro' => env('CONNECTIX_BOT_MESSAGE_GUIDE_INTRO', ''),
         'free_test_account_created' => env('CONNECTIX_BOT_MESSAGE_TEST_CREATED', ''),
     ],
 

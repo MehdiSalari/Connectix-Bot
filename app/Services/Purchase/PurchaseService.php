@@ -237,7 +237,12 @@ class PurchaseService
      */
     public function beginCardPayment(User $user, string $method = PaymentMethod::Card->value): void
     {
-        $this->state->startPayment($user, $method);
+        $state = $this->state->get($user) ?? [];
+        $extra = array_intersect_key($state, array_flip([
+            'coupon_code', 'original_price', 'final_price', 'coupon_flow', 'back_cb', 'sale_line',
+        ]));
+
+        $this->state->startPayment($user, $method, $extra);
     }
 
     /**
@@ -251,7 +256,7 @@ class PurchaseService
     {
         $state = $this->state->get($user) ?? [];
 
-        $this->state->set($user, [
+        $couponState = [
             'action' => UserStateService::ACTION_DISCOUNT,
             'step' => 'set',
             'pay' => $state['pay'] ?? null,
@@ -262,7 +267,15 @@ class PurchaseService
             'original_price' => $state['original_price'] ?? null,
             'sale_id' => $state['sale_id'] ?? null,
             'sale_ends_at' => $state['sale_ends_at'] ?? null,
-        ]);
+        ];
+
+        foreach (['coupon_flow', 'back_cb', 'sale_line'] as $key) {
+            if (array_key_exists($key, $state)) {
+                $couponState[$key] = $state[$key];
+            }
+        }
+
+        $this->state->set($user, $couponState);
     }
 
     /**
@@ -274,6 +287,25 @@ class PurchaseService
     public function applyCoupon(User $user, array $state): void
     {
         $this->state->set($user, $state);
+    }
+
+    /** Remove an applied coupon and restore the pre-discount amount. */
+    public function removeCoupon(User $user): array
+    {
+        $state = $this->state->get($user) ?? [];
+        $original = $state['original_price'] ?? null;
+
+        unset($state['coupon_code'], $state['final_price'], $state['original_price']);
+
+        if ($original !== null && $original !== '') {
+            $state['price'] = $original;
+        }
+
+        $state['action'] = UserStateService::ACTION_PAY;
+        $state['step'] = 'pay';
+        $this->state->set($user, $state);
+
+        return $state;
     }
 
     // -----------------------------------------------------------------

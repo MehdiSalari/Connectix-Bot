@@ -378,4 +378,44 @@ class AdminGatewaysTest extends TestCase
             ->post(route('admin.gateways.toggle'), ['gateway_name' => 'zarinpal'])
             ->assertForbidden();
     }
+
+    public function test_admin_can_toggle_card_to_card_and_coupon_first_payment_options(): void
+    {
+        $this->actingAs($this->makeAdmin(), 'admin')
+            ->post(route('admin.gateways.payment-options'), [
+                'card_to_card_enabled' => '0',
+                'coupon_first' => '0',
+            ])
+            ->assertRedirect(route('admin.gateways.index'));
+
+        $this->assertDatabaseHas('panel_settings', [
+            'setting_key' => 'card_to_card_enabled',
+            'setting_value' => '0',
+        ]);
+        $this->assertDatabaseHas('panel_settings', [
+            'setting_key' => 'coupon_first',
+            'setting_value' => '0',
+        ]);
+
+        $this->actingAs($this->makeAdmin(), 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertOk()
+            ->assertSee('card_to_card_enabled', false)
+            ->assertSee('coupon_first', false);
+    }
+
+    public function test_editor_cannot_change_global_payment_options(): void
+    {
+        $editor = $this->makeAdmin(AdminRole::Editor, ['permissions' => json_encode(['gateways'])]);
+
+        $this->actingAs($editor, 'admin')
+            ->post(route('admin.gateways.payment-options'), [
+                'card_to_card_enabled' => '0',
+                'coupon_first' => '0',
+            ])
+            ->assertForbidden();
+
+        $this->assertDatabaseMissing('panel_settings', ['setting_key' => 'card_to_card_enabled']);
+        $this->assertDatabaseMissing('panel_settings', ['setting_key' => 'coupon_first']);
+    }
 }

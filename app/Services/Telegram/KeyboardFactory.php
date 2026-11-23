@@ -45,10 +45,14 @@ class KeyboardFactory
      */
     public function mainMenu(string|int $chatId): array
     {
+        $guidesEnabled = $this->settings->flag('connectix_bot.guide_enabled', 'guide_enabled', true);
         $activeButtons = $this->botButtons->getActiveButtons('main_menu');
 
         if (! empty($activeButtons)) {
             $rows = $this->buildDynamicMainMenu($activeButtons, $chatId);
+            if (! $guidesEnabled) {
+                $rows = $this->withoutGuideButtons($rows);
+            }
             if ($this->gifts->enabled()) {
                 $rows[] = [['text' => '🎁 | هدیه دادن سرویس', 'callback_data' => 'gift']];
             }
@@ -64,10 +68,11 @@ class KeyboardFactory
             ['text' => '🛍️ | خرید / تمدید اکانت ', 'callback_data' => 'action:buy_or_renew_service'],
         ];
 
-        $rows[] = [
-            ['text' => '📲 | دانلود نرم افزار', 'callback_data' => 'apps'],
-            ['text' => '💡 | آموزش ها', 'callback_data' => 'guide'],
-        ];
+        $downloadRow = [['text' => '📲 | دانلود نرم افزار', 'callback_data' => 'apps']];
+        if ($guidesEnabled) {
+            $downloadRow[] = ['text' => '💡 | آموزش ها', 'callback_data' => 'guide'];
+        }
+        $rows[] = $downloadRow;
 
         $rows[] = [
             ['text' => '💁🏻‍♂️ | پشتیبانی', 'callback_data' => 'support'],
@@ -97,6 +102,27 @@ class KeyboardFactory
         }
 
         return $rows;
+    }
+
+    /** Remove configured guide callbacks while retaining other buttons in each row. */
+    private function withoutGuideButtons(array $rows): array
+    {
+        $filtered = [];
+
+        foreach ($rows as $row) {
+            $row = array_values(array_filter($row, static function (array $button): bool {
+                $callback = (string) ($button['callback_data'] ?? '');
+
+                return ! in_array($callback, ['guide', 'guides'], true)
+                    && ! str_starts_with($callback, 'guide_');
+            }));
+
+            if ($row !== []) {
+                $filtered[] = $row;
+            }
+        }
+
+        return $filtered;
     }
 
     /**

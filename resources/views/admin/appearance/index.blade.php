@@ -8,8 +8,6 @@
         $palettes = [
             'dark' => ['bg' => '#0f1120', 'card' => '#181a2e', 'primary' => '#a78bfa', 'primary2' => '#818cf8'],
             'light' => ['bg' => '#f4f5fb', 'card' => '#ffffff', 'primary' => '#8b5cf6', 'primary2' => '#6366f1'],
-            'airox-gold' => ['bg' => '#0b0d14', 'card' => '#12151f', 'primary' => '#f5b83d', 'primary2' => '#d99a1c'],
-            'airox-violet' => ['bg' => '#f4f5fb', 'card' => '#ffffff', 'primary' => '#6d4aff', 'primary2' => '#5b5cf0'],
             'ocean' => ['bg' => '#eef6fb', 'card' => '#ffffff', 'primary' => '#0284c7', 'primary2' => '#06b6d4'],
             'forest' => ['bg' => '#f0f7f3', 'card' => '#ffffff', 'primary' => '#059669', 'primary2' => '#10b981'],
             'sunset' => ['bg' => '#fff6ef', 'card' => '#ffffff', 'primary' => '#ea580c', 'primary2' => '#f59e0b'],
@@ -63,13 +61,26 @@
     </div>
 
     <div class="card">
+        <h2>سبک پنل مدیریت</h2>
+        <p class="hint">کلاسیک از تم‌های قابل انتخاب استفاده می‌کند؛ طلایی و بنفش، پوستهٔ ثابت خود را روی همهٔ صفحات پنل اعمال می‌کنند.</p>
+        <div class="field">
+            <label for="panel_style">سبک پنل</label>
+            <select id="panel_style" name="panel_style" form="appearance-settings-form">
+                <option value="classic" @selected($panelStyle === 'classic')>کلاسیک</option>
+                <option value="gold" @selected($panelStyle === 'gold')>تیره طلایی</option>
+                <option value="violet" @selected($panelStyle === 'violet')>روشن بنفش</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="card">
         <h2>پیش‌فرض پنل</h2>
         <p class="hint">
             تمی که بازدیدکننده‌ای که هنوز تمی برای خودش انتخاب نکرده می‌بیند، و
             تم اولیهٔ وب‌اپ تلگرام.
         </p>
 
-        <form method="post" action="{{ route('admin.appearance.store') }}" class="form-stack">
+        <form id="appearance-settings-form" method="post" action="{{ route('admin.appearance.store') }}" class="form-stack">
             @csrf
 
             <div class="field">
@@ -80,6 +91,16 @@
                         <option value="{{ $id }}" @selected($panelTheme === $id)>{{ $label }}</option>
                     @endforeach
                 </select>
+            </div>
+
+            <div class="field">
+                <label><input type="hidden" name="webapp_theme_switch" value="0"><input type="checkbox" name="webapp_theme_switch" value="1" @checked($webappThemeSwitch)> اجازهٔ تغییر تم توسط کاربران وب‌اپ</label>
+                <p class="hint">در حالت خاموش، انتخاب قبلی مرورگر نادیده گرفته می‌شود و تم پیش‌فرض وب‌اپ اعمال خواهد شد.</p>
+            </div>
+
+            <div class="field">
+                <label><input type="hidden" name="glass_ui" value="0"><input type="checkbox" name="glass_ui" value="1" @checked($glassUi)> فعال بودن رابط شیشه‌ای</label>
+                <p class="hint">این افکت به‌صورت پیش‌فرض روشن است و با خاموش کردن آن، سطوح مات و blur حذف می‌شوند.</p>
             </div>
 
             <div class="field">

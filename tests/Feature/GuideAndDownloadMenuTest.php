@@ -4,15 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\GuideItem;
 use App\Models\User;
 use App\Services\Download\DownloadLinkService;
 use App\Services\Guide\GuideService;
+use App\Services\Telegram\KeyboardFactory;
 use App\Telegram\Handlers\DownloadHandler;
+use App\Telegram\Handlers\FaqHandler;
 use App\Telegram\Handlers\GuideHandler;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -225,6 +229,90 @@ class GuideAndDownloadMenuTest extends TestCase
         $this->assertContains('🎬 | intro|https://example.com/intro', $buttons);
         $this->assertContains('🎬 | Setup|guide_custom_1', $buttons);
         $this->assertContains('↪️ | بازگشت|main_menu', $buttons);
+    }
+
+    public function test_disabled_guides_are_hidden_from_the_main_menu(): void
+    {
+        config(['connectix_bot.guide_enabled' => false]);
+
+        $this->makeUser();
+        $keyboard = app(KeyboardFactory::class)->mainMenu(self::CHAT);
+        $callbacks = collect($keyboard)->flatten(1)->pluck('callback_data')->filter()->all();
+
+        $this->assertNotContains('guide', $callbacks);
+    }
+
+    public function test_disabled_guides_reject_stale_callbacks(): void
+    {
+        config(['connectix_bot.guide_enabled' => false]);
+
+        $user = $this->makeUser();
+        app(GuideHandler::class)->handle($this->press('guide_install'), $user);
+
+        $this->assertSame(
+            '🚫 راهنمای اتصال در حال حاضر توسط مدیریت غیرفعال شده است.',
+            $this->lastTextOf('editMessageText'),
+        );
+        $this->assertFalse($this->hasRequest('sendVideo'));
+    }
+
+    public function test_database_guide_categories_and_faq_items_are_rendered(): void
+    {
+        $user = $this->makeUser();
+        app(GuideHandler::class)->handle($this->press('guide'), $user);
+        $menuCallbacks = collect($this->lastKeyboardOf('sendMessage'))->flatten(1)->pluck('callback_data')->filter()->all();
+
+        $this->assertContains('guide_os_android', $menuCallbacks);
+        $this->assertContains('faq', $menuCallbacks);
+
+        app(GuideHandler::class)->handle($this->press('guide_os_android'), $user);
+        $this->assertStringContainsString('آموزش اتصال در اندروید', $this->lastTextOf('editMessageText'));
+        $this->assertStringContainsString('<b>', $this->lastTextOf('editMessageText'));
+
+        app(FaqHandler::class)->handle($this->press('faq'), $user);
+        $faqCallbacks = collect($this->lastKeyboardOf('editMessageText'))->flatten(1)->pluck('callback_data')->filter()->all();
+        $this->assertContains('guide_item_5', $faqCallbacks);
+
+        app(GuideHandler::class)->handle($this->press('guide_item_5'), $user);
+        $this->assertStringContainsString('اطلاعات اکانتم را بعد از خرید کجا می‌بینم؟', $this->lastTextOf('editMessageText'));
+    }
+
+    public function test_database_category_lists_multiple_active_items_in_sort_order(): void
+    {
+        GuideItem::query()->create([
+            'kind' => 'guide',
+            'category' => 'android',
+            'title' => 'آموزش دوم اندروید',
+            'body' => 'متن دوم',
+            'buttons_json' => [],
+            'dl_os' => '',
+            'sort_order' => 0,
+            'is_active' => true,
+        ]);
+        GuideItem::query()->whereKey(1)->update(['sort_order' => 5]);
+        GuideItem::query()->whereKey(9)->update(['sort_order' => 0]);
+
+        $user = $this->makeUser();
+        app(GuideHandler::class)->handle($this->press('guide_os_android'), $user);
+
+        $this->assertSame('🤖 <b>آموزش‌های اندروید</b>'."\n\nیکی را انتخاب کنید 👇", $this->lastTextOf('editMessageText'));
+        $callbacks = collect($this->lastKeyboardOf('editMessageText'))->flatten(1)->pluck('callback_data')->filter()->all();
+        $this->assertCount(2, array_filter($callbacks, static fn ($callback): bool => str_starts_with((string) $callback, 'guide_item_')));
+        $this->assertSame(['guide_item_9', 'guide_item_1', 'guide'], $callbacks);
+    }
+
+    public function test_guide_intro_override_is_used_for_the_database_guide_menu(): void
+    {
+        DB::table('panel_settings')->insert([
+            'setting_key' => 'messages.guide_intro',
+            'setting_value' => '<b>مقدمه اختصاصی آموزش</b>',
+            'updated_at' => now(),
+        ]);
+
+        $user = $this->makeUser();
+        app(GuideHandler::class)->handle($this->press('guide'), $user);
+
+        $this->assertSame('<b>مقدمه اختصاصی آموزش</b>', $this->lastTextOf('sendMessage'));
     }
 
     public function test_the_install_menu_lists_the_platforms(): void

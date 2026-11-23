@@ -138,6 +138,65 @@
         </table>
     </div>
 
+    <div class="card">
+        <h2>آموزش‌ها و سؤالات متداول قابل مدیریت</h2>
+        <p class="muted">این محتوا در دیتابیس ذخیره می‌شود و مستقل از ویدیوها و لینک‌های فایل‌محور بالاست. ترتیب کمتر، نمایش بالاتر است.</p>
+        <div class="row row-spaced">
+            <a class="btn" href="{{ route('admin.guides.index', ['new_content' => 'guide']) }}">افزودن آموزش</a>
+            <a class="btn" href="{{ route('admin.guides.index', ['new_content' => 'faq']) }}">افزودن سؤال متداول</a>
+        </div>
+
+        @foreach (['guide' => ['title' => 'آموزش‌ها', 'items' => $contentItems], 'faq' => ['title' => 'سؤالات متداول', 'items' => $faqItems]] as $kind => $group)
+            <h3 style="margin-top:20px">{{ $group['title'] }}</h3>
+            <table>
+                <thead><tr><th>عنوان</th><th>دسته</th><th>ترتیب</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+                <tbody>
+                    @forelse ($group['items'] as $item)
+                        <tr>
+                            <td>{{ $item->title }}</td>
+                            <td>{{ $kind === 'faq' ? 'FAQ' : ($contentCategories[$item->category]['label'] ?? 'سایر') }}</td>
+                            <td>{{ $item->sort_order }}</td>
+                            <td><span class="badge {{ $item->is_active ? 'ok' : 'no' }}">{{ $item->is_active ? 'فعال' : 'غیرفعال' }}</span></td>
+                            <td class="cell-actions">
+                                <a class="btn" href="{{ route('admin.guides.index', ['edit_content' => $item->id]) }}">ویرایش</a>
+                                <form method="post" action="{{ route('admin.guides.content.toggle') }}" class="inline-form">@csrf<input type="hidden" name="id" value="{{ $item->id }}"><button class="btn" type="submit">{{ $item->is_active ? 'غیرفعال' : 'فعال' }}</button></form>
+                                <form method="post" action="{{ route('admin.guides.content.destroy') }}" class="inline-form" data-confirm="این محتوا حذف شود؟">@csrf<input type="hidden" name="id" value="{{ $item->id }}"><button class="btn danger" type="submit">حذف</button></form>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" class="muted">محتوایی ثبت نشده است.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        @endforeach
+    </div>
+
+    @php($contentFormVisible = request()->has('edit_content') || request()->has('new_content') || $errors->has('body') || $errors->has('rows_json'))
+    @if ($contentFormVisible)
+        <div class="card" id="guide-content-editor">
+            <h2>{{ $contentForm['id'] ? 'ویرایش محتوا' : 'افزودن محتوا' }}</h2>
+            <p class="muted">متن با HTML مجاز تلگرام ذخیره می‌شود: b, strong, i, em, u, s, code, pre, a, blockquote, tg-spoiler و tg-emoji. تگ‌ها باید درست بسته شوند.</p>
+            <form method="post" action="{{ route('admin.guides.content.store') }}" class="form-stack">
+                @csrf
+                <input type="hidden" name="id" value="{{ old('id', $contentForm['id']) }}">
+                <div class="row row-spaced">
+                    <div><label>نوع</label><select name="kind"><option value="guide" @selected(old('kind', $contentForm['kind']) === 'guide')>آموزش</option><option value="faq" @selected(old('kind', $contentForm['kind']) === 'faq')>سؤال متداول</option></select></div>
+                    <div><label>دسته آموزش</label><select name="category">@foreach ($contentCategories as $key => $meta)<option value="{{ $key }}" @selected(old('category', $contentForm['category']) === $key)>{{ $meta['emoji'] }} {{ $meta['label'] }}</option>@endforeach</select></div>
+                    <div><label>ترتیب نمایش</label><input type="number" name="sort_order" min="0" max="9999" value="{{ old('sort_order', $contentForm['sort_order']) }}" required></div>
+                </div>
+                <div><label>عنوان دکمه (حداکثر ۶۰ کاراکتر)</label><input type="text" name="title" maxlength="60" value="{{ old('title', $contentForm['title']) }}" required></div>
+                <div><label>متن آموزش / پاسخ (HTML تلگرام)</label><textarea name="body" rows="10" maxlength="3800" required>{{ old('body', $contentForm['body']) }}</textarea></div>
+                <div class="row row-spaced">
+                    <div><label>دکمه دانلود خودکار</label><select name="dl_os">@foreach ($downloadChoices as $key => $label)<option value="{{ $key }}" @selected(old('dl_os', $contentForm['dl_os']) === $key)>{{ $label }}</option>@endforeach</select></div>
+                    <div><label>شناسه ایموجی پرمیوم</label><input type="text" name="icon_id" inputmode="numeric" maxlength="32" dir="ltr" value="{{ old('icon_id', $contentForm['icon_id']) }}"></div>
+                </div>
+                <div><label>دکمه‌های شیشه‌ای (JSON، هر آرایه یک ردیف؛ text/url/color/icon)</label><textarea name="rows_json" rows="5" dir="ltr">{{ old('rows_json', $contentForm['rows_json']) }}</textarea><p class="muted">نمونه: [[{"text":"مشاهده ویدیو","url":"https://example.com/video","color":"success"}]]</p></div>
+                <label><input type="checkbox" name="is_active" value="1" @checked(old('is_active', $contentForm['is_active']))> فعال و قابل نمایش در ربات</label>
+                <div class="row row-spaced"><button type="submit">ذخیره محتوا</button><a class="btn" href="{{ route('admin.guides.index') }}">انصراف</a></div>
+            </form>
+        </div>
+    @endif
+
     <script>
         (function () {
             /* هر ردیف یک حالت دارد: ویدیو یا لینک.

@@ -1,5 +1,12 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl" data-theme="dark" data-accent="violet">
+@php
+    $loginAppearance = app(\App\Services\Panel\PanelSettingsService::class)->freshOverrides();
+    $loginStyle = in_array($loginAppearance['panel_style'] ?? 'classic', ['classic', 'gold', 'violet'], true) ? ($loginAppearance['panel_style'] ?? 'classic') : 'classic';
+    $loginGlass = ($loginAppearance['glass_ui'] ?? '1') === '1';
+    $loginDefaultTheme = $loginAppearance['panel_theme'] ?? 'auto';
+    if (! array_key_exists($loginDefaultTheme, \App\Http\Controllers\Admin\AdminAppearanceController::THEMES)) $loginDefaultTheme = 'auto';
+@endphp
+<html lang="fa" dir="rtl" data-theme="dark" data-accent="violet" data-panel-style="{{ $loginStyle }}" data-glass="{{ $loginGlass ? 'on' : 'off' }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,12 +16,14 @@
     <script>
         (function () {
             try {
+                var forced = @json($loginStyle === 'gold' ? 'airox-gold' : ($loginStyle === 'violet' ? 'airox-violet' : null));
                 var stored = localStorage.getItem('cx-theme');
-                document.documentElement.dataset.theme = stored ||
-                    (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+                var fallback = @json($loginDefaultTheme);
+                document.documentElement.dataset.theme = forced || stored || (fallback !== 'auto' ? fallback :
+                    (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
                 document.documentElement.dataset.accent = localStorage.getItem('cx-accent') || 'violet';
             } catch (e) {
-                document.documentElement.dataset.theme = 'dark';
+                document.documentElement.dataset.theme = @json($loginStyle === 'gold' ? 'airox-gold' : ($loginStyle === 'violet' ? 'airox-violet' : 'dark'));
             }
         })();
     </script>
@@ -108,9 +117,11 @@
                 </form>
             @endif
 
+            @if ($loginStyle === 'classic')
             <p class="muted auth-tools">
                 <button type="button" class="icon-btn" data-theme-toggle aria-label="تغییر روشنایی">◐</button>
             </p>
+            @endif
         </div>
     </div>
 

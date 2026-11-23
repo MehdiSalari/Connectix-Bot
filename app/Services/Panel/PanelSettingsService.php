@@ -35,6 +35,7 @@ class PanelSettingsService
         'welcome_text',
         'contact_support',
         'questions_and_answers',
+        'guide_intro',
         'free_test_account_created',
     ];
 
@@ -160,7 +161,7 @@ class PanelSettingsService
     }
 
     /**
-     * All four message texts, resolved through {@see message()}.
+     * All editable message texts, resolved through {@see message()}.
      *
      * @param  array<string, string>  $defaults
      * @return array<string, string>
@@ -232,6 +233,14 @@ class PanelSettingsService
             ->map(static fn ($value): string => trim((string) $value))
             ->filter(static fn (string $value): bool => $value !== '')
             ->all();
+    }
+
+    /** Read the latest persisted overrides, including changes made earlier in a long-lived worker. */
+    public function freshOverrides(): array
+    {
+        $this->overridesResolved = null;
+
+        return $this->overrides();
     }
 
     /**

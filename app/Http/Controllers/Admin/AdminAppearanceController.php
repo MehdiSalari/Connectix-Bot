@@ -14,8 +14,7 @@ use Illuminate\View\View;
 /**
  * ظاهر و تم — the panel's default skin choices.
  *
- * Port of the fork's appearance/index.php, minus the three-style panel switch
- * (this panel is the Airoxnet dashboard, so only the theme id is selectable).
+ * Port of the fork's appearance/index.php and ThemeService settings.
  * The saved pair lands in the same key/value store the settings page uses:
  * `panel_theme` is what a browser that has not picked its own theme shows and
  * `webapp_theme` is what the Telegram WebApp opens with; both may be null,
@@ -24,12 +23,10 @@ use Illuminate\View\View;
  */
 class AdminAppearanceController extends Controller
 {
-    /** The ten theme ids, in display order. */
+    /** The eight selectable theme ids; gold/violet are forced panel skins. */
     public const THEMES = [
         'dark' => 'تیره بنفش',
         'light' => 'روشن بنفش',
-        'airox-gold' => 'تیره طلایی',
-        'airox-violet' => 'روشن بنفش (Airoxnet)',
         'ocean' => 'اقیانوس',
         'forest' => 'جنگل',
         'sunset' => 'غروب',
@@ -44,7 +41,7 @@ class AdminAppearanceController extends Controller
 
     public function show(): View
     {
-        $overrides = $this->settings->overrides();
+        $overrides = $this->settings->freshOverrides();
 
         return view('admin.appearance.index', [
             'active' => 'appearance',
@@ -52,6 +49,9 @@ class AdminAppearanceController extends Controller
             'themes' => self::THEMES,
             'panelTheme' => $this->validTheme($overrides['panel_theme'] ?? null),
             'webappTheme' => $this->validTheme($overrides['webapp_theme'] ?? null),
+            'panelStyle' => in_array($overrides['panel_style'] ?? 'classic', ['classic', 'gold', 'violet'], true) ? ($overrides['panel_style'] ?? 'classic') : 'classic',
+            'webappThemeSwitch' => ($overrides['webapp_theme_switch'] ?? '1') === '1',
+            'glassUi' => ($overrides['glass_ui'] ?? '1') === '1',
         ]);
     }
 
@@ -60,11 +60,15 @@ class AdminAppearanceController extends Controller
         $validated = $request->validate([
             'panel_theme' => ['nullable', Rule::in(array_keys(self::THEMES))],
             'webapp_theme' => ['nullable', Rule::in(array_keys(self::THEMES))],
+            'panel_style' => ['sometimes', 'required', Rule::in(['classic', 'gold', 'violet'])],
+            'webapp_theme_switch' => ['sometimes', 'required', Rule::in(['0', '1'])],
+            'glass_ui' => ['sometimes', 'required', Rule::in(['0', '1'])],
         ]);
 
         $this->settings->saveOverrides([
             'panel_theme' => $validated['panel_theme'] ?? '',
             'webapp_theme' => $validated['webapp_theme'] ?? '',
+            ...array_intersect_key($validated, array_flip(['panel_style', 'webapp_theme_switch', 'glass_ui'])),
         ]);
 
         return redirect()

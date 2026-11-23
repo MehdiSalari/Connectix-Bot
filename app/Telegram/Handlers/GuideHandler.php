@@ -6,7 +6,9 @@ namespace App\Telegram\Handlers;
 
 use App\Exceptions\TelegramApiException;
 use App\Models\User;
+use App\Services\Guide\GuideContentService;
 use App\Services\Guide\GuideService;
+use App\Services\Panel\PanelSettingsService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Telegram\Contracts\UpdateHandler;
@@ -40,7 +42,9 @@ class GuideHandler implements UpdateHandler
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly GuideService $guide,
+        private readonly GuideContentService $content,
         private readonly MessageFactory $messages,
+        private readonly PanelSettingsService $settings,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -51,7 +55,7 @@ class GuideHandler implements UpdateHandler
             return false;
         }
 
-        if ($data === self::MENU || $data === self::INSTALL) {
+        if ($data === self::MENU || $data === self::INSTALL || preg_match('/^guide_(?:os_[a-z]+|item_\d+)$/', $data) === 1) {
             return true;
         }
 
@@ -68,8 +72,44 @@ class GuideHandler implements UpdateHandler
     {
         $data = (string) $update->callbackData();
 
+        // Stale keyboards and crafted callbacks must not bypass the feature toggle.
+        if (! $this->settings->flag('connectix_bot.guide_enabled', 'guide_enabled', true)) {
+            $messageId = $update->callbackMessageId();
+            $text = '🚫 راهنمای اتصال در حال حاضر توسط مدیریت غیرفعال شده است.';
+
+            if ($messageId !== null) {
+                $this->telegram->editMessageText((string) $user->chat_id, $messageId, $text, [
+                    'reply_markup' => json_encode(['inline_keyboard' => [[['text' => '🔙 بازگشت', 'callback_data' => 'main_menu']]]], JSON_UNESCAPED_UNICODE),
+                ]);
+            } else {
+                $this->telegram->sendMessage((string) $user->chat_id, $text);
+            }
+
+            return;
+        }
+
         if ($data === self::MENU) {
             $this->showMenu($update, $user);
+
+            return;
+        }
+
+        if (preg_match('/^guide_os_([a-z]+)$/', $data, $matches) === 1) {
+            $screen = $this->content->categoryView($matches[1]);
+            $this->renderScreen($update, $user, $screen ?? [
+                'text' => '🙅🏻 آموزشی برای این بخش ثبت نشده است.',
+                'reply_markup' => ['inline_keyboard' => [[['text' => '↪️ | بازگشت', 'callback_data' => 'guide']]]],
+            ]);
+
+            return;
+        }
+
+        if (preg_match('/^guide_item_(\d+)$/', $data, $matches) === 1) {
+            $screen = $this->content->itemView((int) $matches[1]);
+            $this->renderScreen($update, $user, $screen ?? [
+                'text' => '🙅🏻 این مورد دیگر در دسترس نیست.',
+                'reply_markup' => ['inline_keyboard' => [[['text' => '↪️ | بازگشت', 'callback_data' => 'guide']]]],
+            ]);
 
             return;
         }
@@ -96,6 +136,8 @@ class GuideHandler implements UpdateHandler
             [['text' => '⚙ | آموزش نصب نرم افزار', 'callback_data' => self::INSTALL]],
         ];
 
+        $rows = array_merge($this->content->menuRows(), $rows);
+
         foreach ($this->guide->customItems() as $index => $item) {
             $rows[] = [($item['type'] ?? '') === 'link'
                 ? ['text' => "🎬 | {$item['title']}", 'url' => (string) ($item['url'] ?? '')]
@@ -104,7 +146,8 @@ class GuideHandler implements UpdateHandler
 
         $rows[] = [['text' => '↪️ | بازگشت', 'callback_data' => 'main_menu']];
 
-        $this->telegram->sendMessage($chatId, $this->messages->make('guide'), [
+        $intro = $this->settings->message('guide_intro', $this->messages->make('guide'));
+        $this->telegram->sendMessage($chatId, $intro, [
             'parse_mode' => 'HTML',
             'reply_markup' => json_encode(['inline_keyboard' => $rows], JSON_UNESCAPED_UNICODE),
         ]);
@@ -114,6 +157,28 @@ class GuideHandler implements UpdateHandler
         if ($messageId !== null) {
             $this->deleteMessage($chatId, $messageId);
         }
+    }
+
+    /** Render a DB-backed guide screen returned in the v8 GuideService shape. */
+    private function renderScreen(TelegramUpdate $update, User $user, array $screen): void
+    {
+        $chatId = (string) $user->chat_id;
+        $keyboard = json_encode($screen['reply_markup'] ?? ['inline_keyboard' => []], JSON_UNESCAPED_UNICODE);
+        $messageId = $update->callbackMessageId();
+
+        if ($messageId !== null) {
+            $this->telegram->editMessageText($chatId, $messageId, (string) ($screen['text'] ?? ''), [
+                'parse_mode' => 'HTML',
+                'reply_markup' => $keyboard,
+            ]);
+
+            return;
+        }
+
+        $this->telegram->sendMessage($chatId, (string) ($screen['text'] ?? ''), [
+            'parse_mode' => 'HTML',
+            'reply_markup' => $keyboard,
+        ]);
     }
 
     // -----------------------------------------------------------------

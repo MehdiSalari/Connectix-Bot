@@ -683,6 +683,9 @@ class PurchaseFlowTest extends TestCase
             'group' => 'default',
             'plan' => '11',
             'price' => '120,000',
+            'original_price' => '120,000',
+            'coupon_flow' => true,
+            'back_cb' => 'buy_count:1',
         ], $this->state($user));
 
         $this->assertSame(
@@ -720,7 +723,31 @@ class PurchaseFlowTest extends TestCase
         $this->assertSame('120,000', $state['price']);
         $this->assertSame('11', $state['plan']);
 
-        $this->assertSame(['❌ | انصراف|pay_card:120,000'], $this->labels($this->lastKeyboard()));
+        $this->assertSame(['❌ | انصراف|pay_methods:0'], $this->labels($this->lastKeyboard()));
+    }
+
+    public function test_an_ordinary_coupon_that_makes_the_invoice_free_is_rejected_without_provisioning(): void
+    {
+        $this->fakeCoupons([[
+            'coupon_code' => 'FREE100',
+            'is_active' => true,
+            'is_applied_to_all_plans' => true,
+            'per_cent' => 100,
+        ]]);
+
+        $user = $this->makeUser();
+        $this->app->make(PurchaseHandler::class)->handle($this->press('buy_group:default'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('buy_count:1'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('buy_plan:11'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('FREE100'), $user);
+
+        $this->assertStringContainsString('برای خرید عادی قابل استفاده نیست', $this->lastMessage());
+        $this->assertSame(UserStateService::ACTION_DISCOUNT, $this->state($user)['action']);
+        $this->assertSame('120,000', $this->state($user)['price']);
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertDatabaseCount('clients', 0);
     }
 
     // -----------------------------------------------------------------
@@ -915,7 +942,7 @@ class PurchaseFlowTest extends TestCase
 
         $this->assertStringContainsString('صحیح نمی باشد', $this->lastMessage());
         $this->assertSame(UserStateService::ACTION_DISCOUNT, $this->state($user)['action']);
-        $this->assertSame(['❌ | انصراف|pay_card:120,000'], $this->labels($this->lastKeyboard()));
+        $this->assertSame(['↪️ | ادامه بدون کد|pay_methods:0'], $this->labels($this->lastKeyboard()));
     }
 
     // -----------------------------------------------------------------

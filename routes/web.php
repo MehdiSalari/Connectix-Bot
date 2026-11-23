@@ -302,6 +302,15 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('guides/delete', [AdminGuideController::class, 'destroy'])
             ->middleware('admin.role:admin')
             ->name('guides.destroy');
+        Route::post('guides/content', [AdminGuideController::class, 'storeContent'])
+            ->middleware('admin.role:admin')
+            ->name('guides.content.store');
+        Route::post('guides/content/delete', [AdminGuideController::class, 'destroyContent'])
+            ->middleware('admin.role:admin')
+            ->name('guides.content.destroy');
+        Route::post('guides/content/toggle', [AdminGuideController::class, 'toggleContent'])
+            ->middleware('admin.role:admin')
+            ->name('guides.content.toggle');
 
         // Broadcast
         Route::get('broadcast', [AdminBroadcastController::class, 'show'])
@@ -366,6 +375,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('gateways/options', [AdminGatewayController::class, 'updateOptions'])
             ->middleware('admin.role:admin')
             ->name('gateways.options');
+        Route::post('gateways/payment-options', [AdminGatewayController::class, 'updatePaymentOptions'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.payment-options');
 
         // پرداخت کریپتو (TRX/TON)
         Route::get('crypto', [AdminCryptoController::class, 'index'])
@@ -396,6 +408,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('coupons/delete', [AdminCouponController::class, 'destroy'])
             ->middleware('admin.role:admin')
             ->name('coupons.destroy');
+        Route::post('coupons/remote-limit', [AdminCouponController::class, 'setRemoteLimit'])
+            ->middleware('admin.role:admin')
+            ->name('coupons.remote-limit');
 
         /*
          * نمایندگی‌ها: the reseller management page. Reading is open to both

@@ -76,6 +76,10 @@
                 <textarea name="faq_message" data-premium-emoji="text" data-premium-save="msg:questions_and_answers">{{ old('faq_message', $effective['messages']['questions_and_answers'] ?? '') }}</textarea>
             </div>
             <div>
+                <label>مقدمه منوی آموزش‌ها</label>
+                <textarea name="guide_intro" data-premium-emoji="text" data-premium-save="msg:guide_intro">{{ old('guide_intro', $effective['messages']['guide_intro'] ?? '') }}</textarea>
+            </div>
+            <div>
                 <label>پیام ایجاد اکانت تست</label>
                 <textarea name="free_trial_message" data-premium-emoji="text" data-premium-save="msg:free_test_account_created">{{ old('free_trial_message', $effective['messages']['free_test_account_created'] ?? '') }}</textarea>
             </div>
@@ -165,6 +169,13 @@
                 <label>
                     <input type="checkbox" name="test" value="1" {{ $effective['test'] ? 'checked' : '' }}>
                     فعال بودن اکانت تست رایگان
+                </label>
+            </div>
+            <div>
+                <label>
+                    <input type="hidden" name="guide_enabled" value="0">
+                    <input type="checkbox" name="guide_enabled" value="1" {{ $effective['guide_enabled'] ? 'checked' : '' }}>
+                    فعال بودن راهنمای اتصال و آموزش‌ها
                 </label>
             </div>
             <div>

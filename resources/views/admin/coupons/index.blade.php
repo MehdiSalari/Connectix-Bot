@@ -5,7 +5,7 @@
 
     <div class="card">
         <h2>{{ $editing ? 'ویرایش کد تخفیف محلی' : 'ساخت کد تخفیف محلی' }}</h2>
-        <p class="muted">این کدها مستقل از پنل Connectix در همین دیتابیس ذخیره می‌شوند و در ربات کار می‌کنند. زمان‌ها به وقت تهران است.</p>
+        <p class="muted">این کدها مستقل از پنل Connectix در همین دیتابیس ذخیره می‌شوند و در ربات کار می‌کنند. زمان‌ها به وقت تهران است؛ محدودیت مصرف فقط پس از پرداخت موفق محاسبه می‌شود.</p>
 
         <form method="post" action="{{ route('admin.coupons.store') }}" class="form-stack">
             @csrf
@@ -54,10 +54,35 @@
                     @enderror
                 </div>
                 <div>
-                    <label for="coupon-max-uses">سقف تعداد استفاده (خالی یا صفر = بدون سقف)</label>
+                    <label for="coupon-max-uses">سقف تعداد استفاده (خالی = بدون سقف؛ صفر = بستن استفاده جدید)</label>
                     <input type="number" id="coupon-max-uses" name="max_uses" min="0"
                            value="{{ old('max_uses', $editing['max_uses'] ?? '') }}">
                 </div>
+            </div>
+
+            <div class="field">
+                <label class="check">
+                    <input type="checkbox" name="all_plans" value="1" @checked(old('all_plans', ! $editing || empty($editing['plan_ids'])))>
+                    قابل استفاده برای همه پلن‌های محلی
+                </label>
+                <p class="muted">برای محدود کردن کد، این گزینه را بردارید و حداقل یک پلن محلی را انتخاب کنید.</p>
+                <div class="grid grid-2">
+                    @foreach ($localPlans as $plan)
+                        <label class="check">
+                            <input type="checkbox" name="plan_ids[]" value="{{ $plan['id'] }}"
+                                   @checked(in_array((string) $plan['id'], array_map('strval', (array) old('plan_ids', $editing['plan_ids'] ?? [])), true))>
+                            {{ $plan['title'] ?? $plan['id'] }}
+                        </label>
+                    @endforeach
+                </div>
+                @error('plan_ids')
+                    <p class="muted">{{ $message }}</p>
+                @enderror
+            </div>
+
+            <div class="field">
+                <label for="coupon-note">یادداشت مدیر (اختیاری)</label>
+                <input type="text" id="coupon-note" name="note" maxlength="255" value="{{ old('note', $editing['note'] ?? '') }}">
             </div>
 
             <label class="check">
@@ -72,6 +97,40 @@
                 @endif
             </div>
         </form>
+    </div>
+
+    <div class="card">
+        <h2>کدهای تخفیف پنل Connectix</h2>
+        <p class="muted">این کدها از Seller API خوانده می‌شوند. سقف مصرف در دیتابیس همین ربات نگهداری می‌شود و تعداد استفاده فقط از پرداخت‌های موفق محاسبه خواهد شد.</p>
+        @if ($remoteUnavailable)
+            <p class="muted">در حال حاضر امکان دریافت فهرست کدهای پنل وجود ندارد؛ کدهای محلی همچنان مستقل کار می‌کنند.</p>
+        @elseif ($remoteCoupons === [])
+            <p class="muted">کد تخفیف فعالی از پنل Connectix دریافت نشد.</p>
+        @else
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>کد</th><th>تخفیف</th><th>وضعیت</th><th>مصرف موفق</th><th>سقف محلی</th></tr></thead>
+                    <tbody>
+                        @foreach ($remoteCoupons as $coupon)
+                            <tr>
+                                <td class="ltr">{{ $coupon['coupon_code'] }}</td>
+                                <td>{{ ! empty($coupon['per_cent']) ? ((int) $coupon['per_cent']).'٪' : number_format((int) ($coupon['amount'] ?? 0)).' تومان' }}</td>
+                                <td><span class="badge {{ ($coupon['is_active'] ?? false) ? 'ok' : 'no' }}">{{ ($coupon['is_active'] ?? false) ? 'فعال' : 'غیرفعال' }}</span></td>
+                                <td>{{ (int) $coupon['usage_count'] }}</td>
+                                <td>
+                                    <form method="post" action="{{ route('admin.coupons.remote-limit') }}" class="inline-form">
+                                        @csrf
+                                        <input type="hidden" name="coupon_code" value="{{ $coupon['coupon_code'] }}">
+                                        <input type="number" name="usage_limit" min="0" value="{{ $coupon['usage_limit'] ?? '' }}" placeholder="بدون سقف" style="width:110px">
+                                        <button type="submit" class="mini-btn">ذخیره</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
     </div>
 
     <div class="card">

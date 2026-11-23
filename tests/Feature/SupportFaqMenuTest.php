@@ -67,7 +67,7 @@ class SupportFaqMenuTest extends TestCase
 
         $this->handle('support', $user, SupportHandler::class);
 
-        $this->assertSame([['↪️ | بازگشت|main_menu']], [$this->labels()]);
+        $this->assertSame(['↪️ | بازگشت|main_menu'], $this->labels());
     }
 
     public function test_the_faq_page_answers_with_the_panel_text_and_one_way_back(): void
@@ -77,7 +77,13 @@ class SupportFaqMenuTest extends TestCase
         $this->handle('faq', $user, FaqHandler::class);
 
         $this->assertSame('پاسخ سوالات متداول اینجاست.', $this->lastMessage());
-        $this->assertSame([['↪️ | بازگشت|main_menu']], [$this->labels()]);
+        $this->assertSame([
+            '❔ | اطلاعات اکانتم را بعد از خرید کجا می‌بینم؟|guide_item_5',
+            '❔ | چطور اشتراکم را تمدید کنم؟|guide_item_6',
+            '❔ | وصل نمی‌شوم، چه کنم؟|guide_item_7',
+            '❔ | حجم یا زمان اکانتم تمام شده، چه کنم؟|guide_item_8',
+            '↪️ | بازگشت|main_menu',
+        ], $this->labels());
     }
 
     // -----------------------------------------------------------------

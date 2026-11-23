@@ -121,6 +121,23 @@
     </div>
 
     <div class="card">
+        <h2>روش‌های پرداخت و کد تخفیف</h2>
+        <p class="muted">این گزینه‌ها ترتیب و نمایش روش‌های پرداخت در خرید و تمدید را کنترل می‌کنند. روش‌های آنلاین و کریپتو فقط در صورت فعال بودن و تکمیل تنظیمات خود نمایش داده می‌شوند.</p>
+        <form method="post" action="{{ route('admin.gateways.payment-options') }}" class="form-stack">
+            @csrf
+            <label class="check">
+                <input type="checkbox" name="card_to_card_enabled" value="1" @checked(old('card_to_card_enabled', $cardToCardEnabled))>
+                پرداخت کارت‌به‌کارت برای خرید و تمدید فعال باشد
+            </label>
+            <label class="check">
+                <input type="checkbox" name="coupon_first" value="1" @checked(old('coupon_first', $couponFirstEnabled))>
+                نمایش کد تخفیف پیش از انتخاب روش پرداخت
+            </label>
+            <button type="submit">ذخیره تنظیمات پرداخت</button>
+        </form>
+    </div>
+
+    <div class="card">
         <h2>محدودیت ساخت فاکتور درگاه</h2>
         <p class="muted">رفتار v8: حداکثر فاکتور باز برای هر کاربر و فاصله زمانی ساخت فاکتور کنترل می‌شود. مقدار صفر برای تعداد فاکتور یعنی فاکتورهای باز قبلی قبل از ساخت فاکتور جدید لغو شوند.</p>
         <form method="post" action="{{ route('admin.gateways.options') }}" class="form-stack">

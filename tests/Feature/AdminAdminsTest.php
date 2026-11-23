@@ -232,6 +232,26 @@ class AdminAdminsTest extends TestCase
         $this->assertTrue(AdminPermissionService::can($editor, 'orders'));
     }
 
+    public function test_guides_have_an_independent_grant_from_special_features(): void
+    {
+        $editor = $this->makeAdmin(AdminRole::Editor, [
+            'permissions' => json_encode(['dashboard', 'guides']),
+        ]);
+
+        $this->actingAs($editor, 'admin')
+            ->get(route('admin.guides.index'))
+            ->assertOk();
+
+        $this->actingAs($editor, 'admin')
+            ->get(route('admin.features.index'))
+            ->assertForbidden();
+
+        $this->assertSame('guides', AdminPermissionService::permissionForRoute('admin.guides.index'));
+        $this->assertArrayHasKey('guides', AdminPermissionService::grantablePermissions());
+        $this->assertContains('guides', AdminPermissionService::defaultPermissions(AdminRole::Admin));
+        $this->assertNotContains('guides', AdminPermissionService::defaultPermissions(AdminRole::Editor));
+    }
+
     public function test_every_protected_admin_route_has_a_section_permission_mapping(): void
     {
         foreach (Route::getRoutes() as $route) {

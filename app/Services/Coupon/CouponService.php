@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace App\Services\Coupon;
 
+use App\Enums\PaymentStatus;
 use App\Exceptions\ConnectixApiException;
+use App\Models\CouponRestriction;
+use App\Models\Payment;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Coupons\LocalCouponService;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -29,6 +33,10 @@ class CouponService
 
     public const ERROR_PLAN_MISMATCH = '🚫 کد تخفیف وارد شده برای پلن انتخابی شما نمیباشد!🚫';
 
+    public const ERROR_USAGE_LIMIT = 'ظرفیت استفاده از این کد تخفیف تکمیل شده است.';
+
+    public const ERROR_ZERO_TOTAL = '⚠️ این کد تخفیف کل مبلغ سفارش را پوشش می‌دهد و برای خرید عادی قابل استفاده نیست؛ کد حذف شد. لطفاً بدون کد ادامه دهید.';
+
     /**
      * The panel could not be reached, so the code could not be verified.
      *
@@ -50,6 +58,7 @@ class CouponService
 
     public function __construct(
         private readonly ConnectixService $connectix,
+        private readonly ?LocalCouponService $localCoupons = null,
     ) {}
 
     /**
@@ -69,6 +78,17 @@ class CouponService
             return null;
         }
 
+        // The v8 coupon ladder puts local admin-created coupons first, so a
+        // local code deliberately wins if the seller has a code with the same
+        // spelling.
+        if ($this->localCoupons !== null) {
+            foreach ($this->localCoupons->asRemoteShape() as $coupon) {
+                if (strcasecmp((string) ($coupon['coupon_code'] ?? ''), $code) === 0) {
+                    return $coupon;
+                }
+            }
+        }
+
         foreach ($this->connectix->getCoupons() as $coupon) {
             if (($coupon['coupon_code'] ?? null) == $code) {
                 return $coupon;
@@ -76,6 +96,51 @@ class CouponService
         }
 
         return null;
+    }
+
+    /** Whether at least one local or seller coupon can be offered in checkout. */
+    public function hasAnyCoupons(): bool
+    {
+        if ($this->localCoupons !== null && collect($this->localCoupons->all())->contains(static fn (array $coupon): bool => (bool) ($coupon['is_active'] ?? false))) {
+            return true;
+        }
+
+        try {
+            return collect($this->connectix->getCoupons())->contains(static fn (array $coupon): bool => ($coupon['is_active'] ?? null) == true);
+        } catch (ConnectixApiException) {
+            return false;
+        }
+    }
+
+    /** Number of successfully settled payments using this code. */
+    public function getUsageCount(string $couponCode): int
+    {
+        return Payment::query()
+            ->where('coupon', $couponCode)
+            ->whereIn('is_paid', [PaymentStatus::Paid->value, 'APPROVED'])
+            ->count();
+    }
+
+    /** A null limit means unlimited; zero means the code is closed to all new uses. */
+    public function getLimit(string $couponCode): ?int
+    {
+        $limit = CouponRestriction::query()->where('coupon_code', $couponCode)->value('usage_limit');
+
+        return $limit === null ? null : (int) $limit;
+    }
+
+    public function setLimit(string $couponCode, ?int $limit): void
+    {
+        if ($limit === null) {
+            CouponRestriction::query()->where('coupon_code', $couponCode)->delete();
+
+            return;
+        }
+
+        CouponRestriction::query()->updateOrCreate(
+            ['coupon_code' => $couponCode],
+            ['usage_limit' => max(0, $limit), 'updated_at' => now()],
+        );
     }
 
     /**
@@ -119,7 +184,29 @@ class CouponService
             return self::ERROR_PLAN_MISMATCH;
         }
 
+        if (! $this->withinUsageLimit($coupon)) {
+            return self::ERROR_USAGE_LIMIT;
+        }
+
         return null;
+    }
+
+    /** @param array<string, mixed> $coupon */
+    private function withinUsageLimit(array $coupon): bool
+    {
+        $code = (string) ($coupon['coupon_code'] ?? '');
+
+        if ($code === '') {
+            return false;
+        }
+
+        $limit = $this->getLimit($code);
+
+        if ($limit === null) {
+            return true;
+        }
+
+        return $this->getUsageCount($code) < $limit;
     }
 
     /**

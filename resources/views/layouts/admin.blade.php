@@ -1,5 +1,12 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl" data-theme="dark" data-accent="violet">
+@php
+    $appearanceOverrides = app(\App\Services\Panel\PanelSettingsService::class)->freshOverrides();
+    $panelStyle = in_array($appearanceOverrides['panel_style'] ?? 'classic', ['classic', 'gold', 'violet'], true) ? ($appearanceOverrides['panel_style'] ?? 'classic') : 'classic';
+    $glassUi = ($appearanceOverrides['glass_ui'] ?? '1') === '1';
+    $panelDefaultTheme = $appearanceOverrides['panel_theme'] ?? 'auto';
+    if (! array_key_exists($panelDefaultTheme, \App\Http\Controllers\Admin\AdminAppearanceController::THEMES)) $panelDefaultTheme = 'auto';
+@endphp
+<html lang="fa" dir="rtl" data-theme="dark" data-accent="violet" data-panel-style="{{ $panelStyle }}" data-glass="{{ $glassUi ? 'on' : 'off' }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -18,12 +25,15 @@
     <script>
         (function () {
             try {
+                var style = @json($panelStyle);
+                var forced = style === 'gold' ? 'airox-gold' : (style === 'violet' ? 'airox-violet' : null);
                 var stored = localStorage.getItem('cx-theme');
-                var theme = stored || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+                var fallback = @json($panelDefaultTheme);
+                var theme = forced || (stored || (fallback !== 'auto' ? fallback : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')));
                 document.documentElement.dataset.theme = theme;
                 document.documentElement.dataset.accent = localStorage.getItem('cx-accent') || 'violet';
             } catch (e) {
-                document.documentElement.dataset.theme = 'dark';
+                document.documentElement.dataset.theme = @json($panelStyle === 'gold' ? 'airox-gold' : ($panelStyle === 'violet' ? 'airox-violet' : 'dark'));
             }
         })();
 
@@ -340,6 +350,7 @@
                     <span class="pl-date">{{ $jalaliDate }}</span>
 
                     <div class="tools">
+                        @if ($panelStyle === 'classic')
                         <div class="swatches" role="group" aria-label="رنگ پوسته">
                             @foreach (['violet', 'cyan', 'emerald', 'rose', 'amber', 'blue'] as $tone)
                                 <button type="button" class="swatch {{ $tone }}" data-accent="{{ $tone }}"
@@ -347,6 +358,7 @@
                             @endforeach
                         </div>
                         <button type="button" class="icon-btn" data-theme-toggle aria-label="تغییر روشنایی">◐</button>
+                        @endif
                     </div>
                 </div>
             </div>

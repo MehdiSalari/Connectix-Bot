@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Telegram\Handlers;
 
 use App\Models\User;
+use App\Services\Guide\GuideContentService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Telegram\Contracts\UpdateHandler;
@@ -23,6 +24,7 @@ class FaqHandler implements UpdateHandler
     public function __construct(
         private readonly TelegramService $telegram,
         private readonly MessageFactory $messages,
+        private readonly GuideContentService $content,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -32,9 +34,16 @@ class FaqHandler implements UpdateHandler
 
     public function handle(TelegramUpdate $update, User $user): void
     {
-        $this->render($update, $user, $this->messages->make('faq'), [
-            [['text' => '↪️ | بازگشت', 'callback_data' => 'main_menu']],
-        ]);
+        $rows = $this->content->faqRows();
+        $hasManagedFaqs = $rows !== [];
+        $rows[] = [['text' => '↪️ | بازگشت', 'callback_data' => 'main_menu']];
+        $text = $this->messages->make('faq');
+        if ($text === '' && $hasManagedFaqs) {
+            $text = $this->content->faqIntro();
+        } elseif ($text === '') {
+            $text = '❓ سؤالات متداول هنوز توسط مدیریت تنظیم نشده است.';
+        }
+        $this->render($update, $user, $text, $rows);
     }
 
     /**

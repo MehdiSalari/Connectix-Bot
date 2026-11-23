@@ -6,8 +6,11 @@ namespace Tests\Feature;
 
 use App\Enums\AdminRole;
 use App\Models\Admin;
+use App\Models\GuideItem;
+use App\Services\Guide\GuideContentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -72,7 +75,9 @@ class AdminGuideTest extends TestCase
             ->assertOk()
             ->assertSee('android')
             ->assertSee('windows')
-            ->assertSee('آموزش اختصاصی');
+            ->assertSee('آموزش اختصاصی')
+            ->assertSee('آموزش اتصال در اندروید')
+            ->assertSee('چطور اشتراکم را تمدید کنم؟');
     }
 
     public function test_uploading_a_video_writes_mp4_and_drops_a_previous_link(): void
@@ -182,5 +187,78 @@ class AdminGuideTest extends TestCase
             ->assertRedirect();
 
         $this->assertFileDoesNotExist($this->customDir().'/My Guide.mp4');
+    }
+
+    public function test_database_guide_defaults_are_seeded_once_without_overwriting_edits(): void
+    {
+        $this->assertDatabaseCount('guide_items', 8);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'guide_seeded', 'setting_value' => '1']);
+        $android = GuideItem::query()->where('kind', 'guide')->where('category', 'android')->firstOrFail();
+        $originalTitle = $android->title;
+        $android->update(['title' => 'عنوان ویرایش‌شده']);
+
+        $this->actingAs($this->admin(), 'admin')->get(route('admin.guides.index'))->assertOk();
+
+        $this->assertDatabaseCount('guide_items', 8);
+        $this->assertDatabaseHas('guide_items', ['id' => $android->id, 'title' => 'عنوان ویرایش‌شده']);
+        $this->assertNotSame('عنوان ویرایش‌شده', $originalTitle);
+    }
+
+    public function test_deleted_seed_content_is_not_recreated_on_later_requests(): void
+    {
+        DB::table('guide_items')->delete();
+
+        $this->actingAs($this->admin(), 'admin')->get(route('admin.guides.index'))->assertOk();
+
+        $this->assertDatabaseCount('guide_items', 0);
+    }
+
+    public function test_database_guide_crud_toggle_ordering_and_glass_buttons(): void
+    {
+        $admin = $this->admin();
+        $this->actingAs($admin, 'admin')->post(route('admin.guides.content.store'), [
+            'kind' => 'guide',
+            'category' => 'other',
+            'title' => 'راهنمای سفارشی',
+            'body' => '<b>متن امن</b>',
+            'dl_os' => 'linux',
+            'icon_id' => '123456',
+            'sort_order' => '7',
+            'is_active' => '1',
+            'rows_json' => '[[{"text":"ویدیو","url":"https://example.com/video","color":"success"}]]',
+        ])->assertRedirect(route('admin.guides.index'));
+
+        $item = GuideItem::query()->where('title', 'راهنمای سفارشی')->firstOrFail();
+        $this->assertSame('other', $item->category);
+        $this->assertSame(7, $item->sort_order);
+        $this->assertSame('123456', $item->icon_id);
+        $this->assertSame('https://example.com/video', $item->buttons_json[0][0]['url']);
+
+        $this->actingAs($admin, 'admin')->post(route('admin.guides.content.toggle'), ['id' => $item->id])->assertRedirect();
+        $this->assertDatabaseHas('guide_items', ['id' => $item->id, 'is_active' => 0]);
+        $this->assertSame([], app(GuideContentService::class)->items('guide', 'other'));
+
+        $this->actingAs($admin, 'admin')->post(route('admin.guides.content.destroy'), ['id' => $item->id])->assertRedirect();
+        $this->assertDatabaseMissing('guide_items', ['id' => $item->id]);
+    }
+
+    public function test_database_guide_html_rejects_unsafe_tags_and_attributes(): void
+    {
+        $this->assertNotNull(GuideContentService::validateHtml('<script>alert(1)</script>'));
+        $this->assertNotNull(GuideContentService::validateHtml('<a href="https://example.com" onclick="alert(1)">link</a>'));
+        $this->assertNotNull(GuideContentService::validateHtml('<a href="https://bad host">link</a>'));
+        $this->assertNotNull(GuideContentService::validateHtml('<b>unclosed'));
+        $this->assertNull(GuideContentService::validateHtml('<b>safe</b> &amp; <a href="https://example.com">link</a>'));
+    }
+
+    public function test_database_guide_controller_rejects_unsafe_html(): void
+    {
+        $this->actingAs($this->admin(), 'admin')->post(route('admin.guides.content.store'), [
+            'kind' => 'faq',
+            'title' => 'سؤال',
+            'body' => '<script>alert(1)</script>',
+            'sort_order' => '1',
+            'rows_json' => '[]',
+        ])->assertSessionHasErrors('body');
     }
 }

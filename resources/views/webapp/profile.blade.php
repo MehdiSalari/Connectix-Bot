@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="fa" dir="rtl" data-theme="light" data-mode="light">
+@php $webappGlass = (app(\App\Services\Panel\PanelSettingsService::class)->freshOverrides()['glass_ui'] ?? '1') === '1'; @endphp
+<html lang="fa" dir="rtl" data-theme="light" data-mode="light" data-glass="{{ $webappGlass ? 'on' : 'off' }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -20,16 +21,19 @@
         .theme-select{background:var(--pl-hover);color:var(--pl-text);border:1px solid var(--pl-line);border-radius:10px;padding:8px}
         .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 16px;border-radius:12px;z-index:1200;display:none;max-width:90vw}
         .loading{opacity:.55}.code{font-family:ui-monospace,monospace;direction:ltr;overflow-wrap:anywhere}
+        @if($webappGlass)
+            .card,.client,.modal-panel{background:color-mix(in srgb,var(--pl-card) 82%,transparent);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%)}
+        @endif
     </style>
     <script>
         (function(){
-            var allowed=['dark','light','airox-gold','airox-violet','ocean','forest','sunset','rose','midnight','graphite'];
-            var selected='{{ in_array($theme ?? 'auto', ['dark','light','airox-gold','airox-violet','ocean','forest','sunset','rose','midnight','graphite'], true) ? $theme : 'auto' }}';
+            var allowed=['dark','light','ocean','forest','sunset','rose','midnight','graphite'];
+            var selected='{{ in_array($theme ?? 'auto', ['dark','light','ocean','forest','sunset','rose','midnight','graphite'], true) ? $theme : 'auto' }}';
             var canSwitch={{ ($themeSwitch ?? true) ? 'true' : 'false' }};
             try{var saved=localStorage.getItem('wa-theme');if(canSwitch&&allowed.includes(saved))selected=saved;}catch(e){}
             if(selected==='auto'){var dark=window.Telegram&&Telegram.WebApp&&Telegram.WebApp.colorScheme==='dark';selected=dark?'dark':'light';}
             if(!allowed.includes(selected))selected='light';
-            var darkMode=['dark','airox-gold','midnight','graphite'].includes(selected);
+            var darkMode=['dark','midnight','graphite'].includes(selected);
             document.documentElement.dataset.theme=selected;document.documentElement.dataset.mode=darkMode?'dark':'light';
         })();
     </script>
@@ -40,7 +44,7 @@
         <div class="grow"><h1 style="font-size:24px;font-weight:900;margin:0 0 6px">پروفایل من</h1><p class="muted" id="profileSubtitle" style="margin:0">در حال دریافت اطلاعات حساب…</p></div>
         @if(($themeSwitch ?? true))
             <label class="muted" style="font-size:12px">تم <select class="theme-select" id="themePicker" aria-label="انتخاب تم">
-                @foreach(['dark'=>'تیره بنفش','light'=>'روشن بنفش','airox-gold'=>'تیره طلایی','airox-violet'=>'روشن بنفش Airoxnet','ocean'=>'اقیانوس','forest'=>'جنگل','sunset'=>'غروب','rose'=>'رز','midnight'=>'نیمه‌شب','graphite'=>'گرافیت'] as $id=>$label)
+                @foreach(['dark'=>'تیره بنفش','light'=>'روشن بنفش','ocean'=>'اقیانوس','forest'=>'جنگل','sunset'=>'غروب','rose'=>'رز','midnight'=>'نیمه‌شب','graphite'=>'گرافیت'] as $id=>$label)
                     <option value="{{ $id }}">{{ $label }}</option>
                 @endforeach
             </select></label>
@@ -86,7 +90,7 @@
     function toast(message){$('toast').textContent=message;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',2600);}
     function modal(id,open=true){$(id).classList.toggle('open',open);}
     async function post(url,body={}){const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({...body,initData:initData()})});let data={};try{data=await response.json();}catch(e){}if(!response.ok&&!data.error)data.error='خطا در دریافت اطلاعات (HTTP '+response.status+')';return data;}
-    function applyTheme(theme){const dark=['dark','airox-gold','midnight','graphite'].includes(theme);document.documentElement.dataset.theme=theme;document.documentElement.dataset.mode=dark?'dark':'light';try{localStorage.setItem('wa-theme',theme);}catch(e){}}
+    function applyTheme(theme){const dark=['dark','midnight','graphite'].includes(theme);document.documentElement.dataset.theme=theme;document.documentElement.dataset.mode=dark?'dark':'light';try{localStorage.setItem('wa-theme',theme);}catch(e){}}
     const themePicker=$('themePicker');if(themePicker){themePicker.value=document.documentElement.dataset.theme;themePicker.addEventListener('change',()=>applyTheme(themePicker.value));}
 
     async function loadProfile(){

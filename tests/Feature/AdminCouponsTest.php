@@ -10,6 +10,7 @@ use App\Services\Coupons\LocalCouponService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -45,9 +46,7 @@ class AdminCouponsTest extends TestCase
 
     private function storedCoupons(): array
     {
-        $raw = (string) DB::table('panel_settings')->where('setting_key', 'local_coupons')->value('setting_value');
-
-        return json_decode($raw, true) ?: [];
+        return app(LocalCouponService::class)->all();
     }
 
     public function test_a_coupon_is_added_to_the_local_store(): void
@@ -58,6 +57,7 @@ class AdminCouponsTest extends TestCase
                 'kind' => 'percent',
                 'value' => '20',
                 'max_uses' => '100',
+                'all_plans' => '1',
                 'is_active' => '1',
             ])
             ->assertRedirect(route('admin.coupons.index'))
@@ -72,6 +72,30 @@ class AdminCouponsTest extends TestCase
         $this->assertSame(100, (int) $coupons[0]['max_uses']);
         $this->assertSame(0, (int) $coupons[0]['used_count']);
         $this->assertTrue((bool) $coupons[0]['is_active']);
+    }
+
+    public function test_the_new_relational_store_imports_coupons_from_the_earlier_json_draft(): void
+    {
+        DB::table('panel_settings')->updateOrInsert(
+            ['setting_key' => 'local_coupons'],
+            ['setting_value' => json_encode([[
+                'code' => 'LEGACY20', 'kind' => 'percent', 'value' => 20, 'max_uses' => 7,
+                'starts_at' => '2026-01-01 00:00:00', 'ends_at' => null,
+                'plan_ids' => ['L4'], 'note' => 'kept', 'is_active' => true,
+            ]], JSON_UNESCAPED_UNICODE), 'updated_at' => now()],
+        );
+
+        Schema::drop('local_coupons');
+        $migration = require database_path('migrations/2026_11_23_000019_create_local_coupons_table.php');
+        $migration->up();
+
+        $coupon = app(LocalCouponService::class)->find('legacy20');
+        $this->assertNotNull($coupon);
+        $this->assertSame(20, $coupon['value']);
+        $this->assertSame(['L4'], $coupon['plan_ids']);
+        $this->assertSame(7, $coupon['max_uses']);
+        $this->assertSame('kept', $coupon['note']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'local_coupons']);
     }
 
     public function test_the_page_lists_saved_coupons_and_loads_one_for_editing(): void
@@ -97,12 +121,12 @@ class AdminCouponsTest extends TestCase
         $admin = $this->makeAdmin();
 
         $this->actingAs($admin, 'admin')
-            ->post(route('admin.coupons.store'), ['code' => 'WELCOME20', 'kind' => 'percent', 'value' => '20'])
+            ->post(route('admin.coupons.store'), ['code' => 'WELCOME20', 'kind' => 'percent', 'value' => '20', 'all_plans' => '1'])
             ->assertRedirect();
 
         // Same code, any case: refused.
         $this->actingAs($admin, 'admin')
-            ->post(route('admin.coupons.store'), ['code' => 'welcome20', 'kind' => 'percent', 'value' => '50'])
+            ->post(route('admin.coupons.store'), ['code' => 'welcome20', 'kind' => 'percent', 'value' => '50', 'all_plans' => '1'])
             ->assertRedirect()
             ->assertSessionHasErrors(['code']);
 
@@ -120,22 +144,20 @@ class AdminCouponsTest extends TestCase
         $this->assertNull(app(LocalCouponService::class)->find('OTHER'));
     }
 
-    public function test_mark_used_increments_the_usage_count(): void
+    public function test_usage_count_is_derived_from_successfully_paid_payment_rows(): void
     {
         $service = app(LocalCouponService::class);
         $service->add(['code' => 'WELCOME20', 'kind' => 'percent', 'value' => 20, 'is_active' => true]);
 
-        $service->markUsed('welcome20');
-        $service->markUsed('WELCOME20');
+        DB::table('payments')->insert([
+            ['chat_id' => '1', 'client_id' => 'new', 'plan_id' => '1', 'price' => '1000', 'coupon' => 'WELCOME20', 'is_paid' => '1', 'method' => 'card'],
+            ['chat_id' => '2', 'client_id' => 'new', 'plan_id' => '1', 'price' => '1000', 'coupon' => 'WELCOME20', 'is_paid' => null, 'method' => 'card'],
+            ['chat_id' => '3', 'client_id' => 'new', 'plan_id' => '1', 'price' => '1000', 'coupon' => 'OTHER', 'is_paid' => '1', 'method' => 'card'],
+        ]);
 
         $coupon = $service->find('welcome20');
 
-        $this->assertSame(2, (int) $coupon['used_count']);
-
-        // Unknown codes are a no-op, not an error.
-        $service->markUsed('NOPE');
-
-        $this->assertSame(2, (int) $service->find('WELCOME20')['used_count']);
+        $this->assertSame(1, (int) $coupon['used_count']);
     }
 
     public function test_the_toggle_flips_the_active_flag(): void
@@ -161,7 +183,10 @@ class AdminCouponsTest extends TestCase
     {
         $service = app(LocalCouponService::class);
         $service->add(['code' => 'WELCOME20', 'kind' => 'percent', 'value' => 20, 'is_active' => true]);
-        $service->markUsed('WELCOME20');
+        DB::table('payments')->insert([
+            'chat_id' => '1', 'client_id' => 'new', 'plan_id' => '1', 'price' => '1000',
+            'coupon' => 'WELCOME20', 'is_paid' => '1', 'method' => 'card',
+        ]);
 
         $this->actingAs($this->makeAdmin(), 'admin')
             ->post(route('admin.coupons.store'), [
@@ -169,6 +194,7 @@ class AdminCouponsTest extends TestCase
                 'code' => 'WELCOME20',
                 'kind' => 'fixed',
                 'value' => '50000',
+                'all_plans' => '1',
                 'is_active' => '1',
             ])
             ->assertRedirect();
@@ -202,7 +228,7 @@ class AdminCouponsTest extends TestCase
     public function test_a_bad_percent_is_refused(): void
     {
         $this->actingAs($this->makeAdmin(), 'admin')
-            ->post(route('admin.coupons.store'), ['code' => 'BIG150', 'kind' => 'percent', 'value' => '150'])
+            ->post(route('admin.coupons.store'), ['code' => 'BIG150', 'kind' => 'percent', 'value' => '150', 'all_plans' => '1'])
             ->assertRedirect()
             ->assertSessionHasErrors(['value']);
 
@@ -223,6 +249,6 @@ class AdminCouponsTest extends TestCase
             ->post(route('admin.coupons.destroy'), ['code' => 'WELCOME20'])
             ->assertForbidden();
 
-        $this->assertDatabaseMissing('panel_settings', ['setting_key' => 'local_coupons']);
+        $this->assertDatabaseMissing('local_coupons', ['code' => 'WELCOME20']);
     }
 }

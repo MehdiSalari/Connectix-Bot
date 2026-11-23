@@ -29,7 +29,7 @@ class WebAppProfileController extends Controller
 
     public function show(): View
     {
-        $overrides = $this->settings->overrides();
+        $overrides = $this->settings->freshOverrides();
         $theme = (string) ($overrides['webapp_theme'] ?? 'auto');
         if (! in_array($theme, array_merge(array_keys(AdminAppearanceController::THEMES), ['auto']), true)) {
             $theme = 'auto';

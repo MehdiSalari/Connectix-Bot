@@ -3233,3 +3233,36 @@ tbody tr[data-user-details] { cursor: pointer; }
     border-radius: 50%;
     border: 1px solid rgba(127, 127, 127, .35);
 }
+
+/* Keep the opt-out overrides last so later component/theme rules cannot
+   accidentally re-enable glass on a page that has disabled it. */
+:root[data-glass="off"] {
+    --glass: none;
+    --glass-soft: none;
+    --sheen: none;
+    --specular: none;
+    --surface: var(--surface-solid);
+    --surface-2: var(--surface-solid);
+    --sidebar-bg: var(--surface-solid);
+}
+:root[data-glass="off"] body::before { display: none !important; }
+:root[data-glass="off"] body { background: var(--bg) !important; }
+:root[data-glass="off"] .sidebar,
+:root[data-glass="off"] .topbar,
+:root[data-glass="off"] .card,
+:root[data-glass="off"] .stat,
+:root[data-glass="off"] .modal-card,
+:root[data-glass="off"] .auth-card,
+:root[data-glass="off"] .log {
+    background: var(--surface-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    box-shadow: var(--shadow) !important;
+}
+:root[data-glass="off"] .card::before,
+:root[data-glass="off"] .card::after { display: none !important; }
+:root[data-glass="off"] .auth-card-glass::after { display: none !important; }
+:root[data-glass="off"] * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}

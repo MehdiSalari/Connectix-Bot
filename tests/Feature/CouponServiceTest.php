@@ -4,9 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Enums\PaymentMethod;
+use App\Enums\PaymentStatus;
 use App\Exceptions\ConnectixApiException;
+use App\Models\Panel;
+use App\Models\Payment;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Coupon\CouponService;
+use App\Services\Coupons\LocalCouponService;
+use App\Services\Payment\PaymentService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -16,6 +24,8 @@ use Tests\TestCase;
  */
 class CouponServiceTest extends TestCase
 {
+    use RefreshDatabase;
+
     private CouponService $coupons;
 
     protected function setUp(): void
@@ -27,7 +37,16 @@ class CouponServiceTest extends TestCase
             'connectix_bot.connectix.token' => 'panel-token',
         ]);
 
-        $this->coupons = new CouponService(new ConnectixService);
+        Panel::query()->create([
+            'name' => 'Coupon test seller',
+            'type' => 'connectix',
+            'base_url' => 'https://seller-api.connectix.test/externel/v1',
+            'secret' => Crypt::encryptString('panel-token'),
+            'is_active' => true,
+            'priority' => 0,
+        ]);
+
+        $this->coupons = new CouponService(new ConnectixService, app(LocalCouponService::class));
     }
 
     /**
@@ -289,5 +308,58 @@ class CouponServiceTest extends TestCase
         $this->expectException(ConnectixApiException::class);
 
         $this->coupons->findByCode('SAVE10');
+    }
+
+    public function test_local_coupon_is_checked_before_seller_coupon_and_obeys_local_plan_restrictions(): void
+    {
+        app(LocalCouponService::class)->add([
+            'code' => 'SAVE10', 'kind' => 'percent', 'value' => 25, 'is_active' => true,
+            'plan_ids' => ['L7'],
+        ]);
+        $this->fakeCoupons([$this->coupon(['per_cent' => 10])]);
+
+        $found = $this->coupons->findByCode('save10');
+
+        $this->assertTrue($found['is_local']);
+        $this->assertSame(25, $found['per_cent']);
+        $this->assertSame(CouponService::ERROR_PLAN_MISMATCH, $this->coupons->rejectionReason('SAVE10', 'L8'));
+        $this->assertNull($this->coupons->rejectionReason('SAVE10', 'L7'));
+    }
+
+    public function test_a_coupon_usage_cap_counts_only_successfully_settled_payments(): void
+    {
+        $this->fakeCoupons([$this->coupon()]);
+        $this->coupons->setLimit('SAVE10', 1);
+        $payments = app(PaymentService::class);
+        $pending = $payments->create('100', Payment::NEW_CLIENT, '11', 1000, PaymentMethod::Card, coupon: 'SAVE10');
+        $this->assertNotNull($pending);
+        $this->assertNull($this->coupons->rejectionReason('SAVE10'));
+
+        $pending->forceFill(['is_paid' => PaymentStatus::Paid])->save();
+
+        $this->assertSame(CouponService::ERROR_USAGE_LIMIT, $this->coupons->rejectionReason('SAVE10'));
+    }
+
+    public function test_checkout_only_offers_active_local_or_seller_coupons(): void
+    {
+        $local = app(LocalCouponService::class);
+        $local->add(['code' => 'PAUSED', 'kind' => 'percent', 'value' => 10, 'is_active' => false]);
+        $this->fakeCoupons([$this->coupon(['is_active' => false])]);
+
+        $this->assertFalse($this->coupons->hasAnyCoupons());
+
+        $local->setActive('PAUSED', true);
+        $this->assertTrue($this->coupons->hasAnyCoupons());
+    }
+
+    public function test_a_zero_usage_cap_closes_a_coupon_while_a_missing_cap_is_unlimited(): void
+    {
+        $local = app(LocalCouponService::class);
+        $local->add(['code' => 'ZERO', 'kind' => 'percent', 'value' => 10, 'is_active' => true]);
+        $local->add(['code' => 'OPEN', 'kind' => 'percent', 'value' => 10, 'is_active' => true]);
+        $this->coupons->setLimit('ZERO', 0);
+
+        $this->assertSame(CouponService::ERROR_USAGE_LIMIT, $this->coupons->rejectionReason('ZERO'));
+        $this->assertNull($this->coupons->rejectionReason('OPEN'));
     }
 }

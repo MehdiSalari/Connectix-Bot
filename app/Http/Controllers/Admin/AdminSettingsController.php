@@ -50,6 +50,7 @@ class AdminSettingsController extends Controller
             'bank' => $this->sms->bankName() ?? '',
             'bank_bot_notice' => $this->sms->botNotice(),
             'test' => $this->settings->flag('connectix_bot.test_enabled', 'test', true),
+            'guide_enabled' => $this->settings->flag('connectix_bot.guide_enabled', 'guide_enabled', true),
             'bot_active' => $this->settings->flag('connectix_bot.active', 'bot_active', true),
             'force_channel_join' => $this->settings->flag('connectix_bot.force_channel_join', 'force_channel_join', false),
             // نام گروه سرویس‌ها: قابل‌ویرایش، پس از استور نخوانده می‌شود نه از config.
@@ -79,10 +80,12 @@ class AdminSettingsController extends Controller
             'welcome_message' => ['nullable', 'string'],
             'support_message' => ['nullable', 'string'],
             'faq_message' => ['nullable', 'string'],
+            'guide_intro' => ['nullable', 'string', 'max:3800'],
             'free_trial_message' => ['nullable', 'string'],
             'bank' => ['nullable', 'string', 'max:190'],
             'bot_notice' => ['sometimes', Rule::in(['0', '1'])],
             'test' => ['sometimes', Rule::in(['0', '1'])],
+            'guide_enabled' => ['sometimes', Rule::in(['0', '1'])],
             'bot_active' => ['sometimes', Rule::in(['0', '1'])],
             'force_channel_join' => ['sometimes', Rule::in(['0', '1'])],
         ] + $this->planGroupRules($request));
@@ -100,10 +103,12 @@ class AdminSettingsController extends Controller
             'messages.welcome_text' => $data['welcome_message'] ?? '',
             'messages.contact_support' => $data['support_message'] ?? '',
             'messages.questions_and_answers' => $data['faq_message'] ?? '',
+            'messages.guide_intro' => $data['guide_intro'] ?? '',
             'messages.free_test_account_created' => $data['free_trial_message'] ?? '',
             'bank.name' => $data['bank'] ?? '',
             'bank.bot_notice' => $request->boolean('bot_notice') ? '1' : '0',
             'test' => $request->boolean('test') ? '1' : '0',
+            'guide_enabled' => $request->boolean('guide_enabled') ? '1' : '0',
             'bot_active' => $request->boolean('bot_active') ? '1' : '0',
             'force_channel_join' => $request->boolean('force_channel_join') ? '1' : '0',
         ] + $this->planGroupValues($request);

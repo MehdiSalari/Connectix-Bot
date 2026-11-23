@@ -57,7 +57,24 @@ class AdminGatewayController extends Controller
             'publicSalesSlots' => PublicSalesChannelService::slots(),
             'gatewayReport' => app(GatewayReportService::class)->settingsView(),
             'gatewayOptions' => $this->onlineGateways->gatewayOptions(),
+            'cardToCardEnabled' => app(PanelSettingsService::class)->flag('connectix_bot.card_to_card_enabled', 'card_to_card_enabled', true),
+            'couponFirstEnabled' => app(PanelSettingsService::class)->flag('connectix_bot.coupon_first', 'coupon_first', true),
         ]);
+    }
+
+    public function updatePaymentOptions(Request $request): RedirectResponse
+    {
+        $request->validate([
+            'card_to_card_enabled' => ['nullable', 'boolean'],
+            'coupon_first' => ['nullable', 'boolean'],
+        ]);
+
+        app(PanelSettingsService::class)->saveOverrides([
+            'card_to_card_enabled' => $request->boolean('card_to_card_enabled') ? '1' : '0',
+            'coupon_first' => $request->boolean('coupon_first') ? '1' : '0',
+        ]);
+
+        return redirect()->route('admin.gateways.index')->with('success', 'تنظیمات نمایش روش‌های پرداخت ذخیره شد.');
     }
 
     public function update(Request $request): RedirectResponse

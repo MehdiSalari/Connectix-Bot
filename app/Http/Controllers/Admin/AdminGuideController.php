@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\GuideItem;
+use App\Services\Guide\GuideContentService;
 use App\Services\Guide\GuideService;
 use App\Services\Panel\PanelSettingsService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -76,7 +79,80 @@ class AdminGuideController extends Controller
             'labels' => self::LABELS,
             'existing' => $existing,
             'customItems' => app(GuideService::class)->customItems(),
+            'contentItems' => app(GuideContentService::class)->items('guide', null, false),
+            'faqItems' => app(GuideContentService::class)->items('faq', null, false),
+            'contentForm' => $this->contentForm(app(GuideContentService::class)->find((int) request('edit_content'))),
+            'contentCategories' => GuideContentService::CATEGORIES,
+            'downloadChoices' => GuideContentService::DL_CHOICES,
         ]);
+    }
+
+    /** Save a DB-backed tutorial or FAQ item; legacy file uploads use store(). */
+    public function storeContent(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'id' => ['nullable', 'integer', 'min:1'],
+            'kind' => ['required', Rule::in(['guide', 'faq'])],
+            'category' => ['nullable', Rule::in(array_keys(GuideContentService::CATEGORIES))],
+            'title' => ['required', 'string', 'max:60'],
+            'body' => ['required', 'string', 'max:3800'],
+            'dl_os' => ['nullable', Rule::in(array_keys(GuideContentService::DL_CHOICES))],
+            'icon_id' => ['nullable', 'regex:/^\d{1,32}$/'],
+            'sort_order' => ['required', 'integer', 'min:0', 'max:9999'],
+            'is_active' => ['sometimes', Rule::in(['0', '1'])],
+            'rows_json' => ['nullable', 'string', 'max:12000'],
+        ]);
+
+        $rows = json_decode((string) ($data['rows_json'] ?? '[]'), true);
+        if (! is_array($rows)) {
+            return back()->withInput()->withErrors(['rows_json' => 'ساختار دکمه‌های شیشه‌ای باید JSON معتبر باشد.']);
+        }
+
+        try {
+            app(GuideContentService::class)->save($data + [
+                'rows' => $rows,
+                'is_active' => $request->boolean('is_active'),
+            ]);
+        } catch (\InvalidArgumentException $e) {
+            return back()->withInput()->withErrors(['body' => $e->getMessage()]);
+        } catch (ModelNotFoundException) {
+            return back()->with('error', 'مورد موردنظر پیدا نشد.');
+        }
+
+        return redirect()->route('admin.guides.index')->with('success', 'محتوا ذخیره شد.');
+    }
+
+    public function destroyContent(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['id' => ['required', 'integer', 'min:1']]);
+        $deleted = app(GuideContentService::class)->delete((int) $data['id']);
+
+        return back()->with($deleted ? 'success' : 'error', $deleted ? 'محتوا حذف شد.' : 'محتوا پیدا نشد.');
+    }
+
+    public function toggleContent(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['id' => ['required', 'integer', 'min:1']]);
+        $updated = app(GuideContentService::class)->toggle((int) $data['id']);
+
+        return back()->with($updated ? 'success' : 'error', $updated ? 'وضعیت نمایش تغییر کرد.' : 'محتوا پیدا نشد.');
+    }
+
+    /** @return array<string, mixed> */
+    private function contentForm(?GuideItem $item): array
+    {
+        return [
+            'id' => $item?->id ?? 0,
+            'kind' => $item?->kind ?? (request('new_content') === 'faq' ? 'faq' : 'guide'),
+            'category' => $item?->category ?? 'android',
+            'title' => $item?->title ?? '',
+            'body' => $item?->body ?? '',
+            'dl_os' => $item?->dl_os ?? '',
+            'icon_id' => $item?->icon_id ?? '',
+            'sort_order' => $item?->sort_order ?? 0,
+            'is_active' => $item?->is_active ?? true,
+            'rows_json' => json_encode($item?->buttons_json ?? [], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT),
+        ];
     }
 
     public function store(Request $request): RedirectResponse
