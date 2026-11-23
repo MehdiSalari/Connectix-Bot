@@ -27,7 +27,15 @@ class PanelDriverException extends RuntimeException
     public static function fromResponse(string $panel, string $method, int $status, string $body): self
     {
         $mutating = in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $ambiguous = $mutating && ($status === 0 || $status === 408 || $status >= 500);
+        // A redirect response can be emitted after the server has already
+        // applied a mutation. Redirects are disabled by every driver, so the
+        // caller must freeze the operation for review instead of replaying it.
+        $ambiguous = $mutating && (
+            $status === 0
+            || $status === 408
+            || ($status >= 300 && $status < 400)
+            || $status >= 500
+        );
         $detail = trim(strip_tags($body));
         $detail = $detail === '' ? 'بدون جزئیات' : mb_substr($detail, 0, 240);
 

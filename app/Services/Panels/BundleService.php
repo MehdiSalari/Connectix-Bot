@@ -111,6 +111,12 @@ class BundleService
                     $title,
                 );
             } catch (PanelDriverException $exception) {
+                if (! $exception->ambiguous && $created === 0 && $this->discardUnprovisionedBundle($bundle)) {
+                    // The first panel definitely rejected the request (or the
+                    // request was proven not sent); no remote member exists,
+                    // so the payment may safely enter the retry/refund path.
+                    throw $exception;
+                }
                 $this->markReview($bundle, $member, 'create', $exception->getMessage());
                 throw new PanelDriverException(
                     'ساخت سرویس چندپنلی به نتیجه قطعی نرسید؛ از ارسال مجدد خودکار جلوگیری شد. شناسه سرویس: BN'.$bundle->id,
@@ -437,6 +443,16 @@ class BundleService
                 'last_error' => null,
                 'limit_bytes' => $remainingBytes,
             ])->save();
+        } catch (PanelDriverException $exception) {
+            if (! $exception->ambiguous) {
+                // A definite rejection means this newly-added member was not
+                // created remotely. Remove its pending local row so an admin
+                // can safely add it again after correcting the panel config.
+                $claimed->delete();
+                throw $exception;
+            }
+            $this->markReview($bundle, $claimed, 'create', $exception->getMessage());
+            throw new PanelDriverException('ایجاد عضو Bundle به نتیجه قطعی نرسید؛ ارسال مجدد خودکار ممنوع است.', 502, true);
         } catch (\Throwable $exception) {
             $this->markReview($bundle, $claimed, 'create', $exception->getMessage());
             throw new PanelDriverException('ایجاد عضو Bundle به نتیجه قطعی نرسید؛ ارسال مجدد خودکار ممنوع است.', 502, true);
@@ -628,6 +644,16 @@ class BundleService
                     $title,
                 );
             } catch (\Throwable $exception) {
+                if ($succeeded === 0 && $exception instanceof PanelDriverException && ! $exception->ambiguous) {
+                    $member->forceFill([
+                        'state' => 'ok', 'pending_operation' => null,
+                        'operation_started_at' => null,
+                        'operation_error' => mb_substr($exception->getMessage(), 0, 2000),
+                        'last_error' => mb_substr($exception->getMessage(), 0, 240),
+                    ])->save();
+
+                    throw $exception;
+                }
                 $this->markReview($bundle, $member, 'renew', $exception->getMessage());
                 throw new PanelDriverException(
                     'تمدید چندپنلی به‌صورت کامل تأیید نشد؛ از تکرار درخواست جلوگیری شد. شناسه سرویس: '.$clientId,
@@ -668,6 +694,14 @@ class BundleService
         }
         if ($bundle->status === 'manual_review') {
             throw new PanelDriverException('این سرویس در بررسی دستی است؛ حذف خودکار متوقف شد.', 409, true);
+        }
+
+        $unknownMembers = $bundle->members->filter(static fn (BundleMember $member): bool => $member->remote_key === null && ($member->state !== 'gone' || $member->pending_operation !== null)
+        );
+        if ($unknownMembers->isNotEmpty()) {
+            $unknown = $unknownMembers->first();
+            $this->markReview($bundle, $unknown, (string) ($unknown->pending_operation ?? 'delete'), 'عضو بدون شناسه remote باقی مانده است؛ ممکن است ساخت پنل پیش از ثبت شناسه انجام شده باشد. حذف محلی برای جلوگیری از orphan متوقف شد.');
+            throw new PanelDriverException('وضعیت remote یکی از اعضا مشخص نیست؛ Bundle برای بررسی دستی حفظ شد.', 409, true);
         }
 
         foreach ($bundle->members as $member) {
@@ -930,6 +964,26 @@ class BundleService
     /** Periodic GET reconciliation and pooled-limit enforcement; never recreates missing members. */
     public function syncDue(int $limit = 50): int
     {
+        // A process can die after a remote mutation but before persisting its
+        // result. Freeze every stale member operation even when no later
+        // request happens to claim that same member again.
+        BundleMember::query()
+            ->whereNotNull('pending_operation')
+            ->whereHas('bundle', static fn ($query) => $query->where('status', '<>', 'manual_review'))
+            ->where(function ($query): void {
+                $query->whereNull('operation_started_at')
+                    ->orWhere('operation_started_at', '<', now()->subMinutes(2));
+            })
+            ->orderBy('id')
+            ->limit(max(1, min(500, $limit)))
+            ->get()
+            ->each(function (BundleMember $member): void {
+                $bundle = Bundle::query()->find((int) $member->bundle_id);
+                if ($bundle !== null) {
+                    $this->markReview($bundle, $member, (string) $member->pending_operation, 'عملیات خارجی بیش از دو دقیقه بدون ثبت نتیجه مانده است؛ احتمال اجرای عملیات روی پنل وجود دارد و تکرار خودکار ممنوع است.');
+                }
+            });
+
         Bundle::query()
             ->where('status', 'creating')
             ->where('created_at', '<', now()->subMinutes(2))
@@ -1061,7 +1115,13 @@ class BundleService
 
                             return false;
                         }
-                        $member->forceFill(['last_error' => mb_substr($exception->getMessage(), 0, 240)])->save();
+                        // Definite rejection: clear the claim so a later GET
+                        // reconciliation can safely try the desired limit.
+                        $member->forceFill([
+                            'state' => 'ok', 'pending_operation' => null,
+                            'operation_started_at' => null,
+                            'last_error' => mb_substr($exception->getMessage(), 0, 240),
+                        ])->save();
                     } catch (\Throwable $exception) {
                         $this->markReview($bundle, $member, 'set_limit', $exception->getMessage());
 
@@ -1086,7 +1146,11 @@ class BundleService
 
                             return false;
                         }
-                        $member->forceFill(['last_error' => mb_substr($exception->getMessage(), 0, 240)])->save();
+                        $member->forceFill([
+                            'state' => 'ok', 'pending_operation' => null,
+                            'operation_started_at' => null,
+                            'last_error' => mb_substr($exception->getMessage(), 0, 240),
+                        ])->save();
                     } catch (\Throwable $exception) {
                         $this->markReview($bundle, $member, 'set_enabled', $exception->getMessage());
 
@@ -1118,6 +1182,25 @@ class BundleService
         }
 
         throw new PanelDriverException('تولید نام کاربری یکتا برای Bundle ممکن نشد.', 409);
+    }
+
+    /** Remove only a bundle whose first create was definitely rejected. */
+    private function discardUnprovisionedBundle(Bundle $bundle): bool
+    {
+        return DB::transaction(function () use ($bundle): bool {
+            $locked = Bundle::query()->lockForUpdate()->find($bundle->id);
+            if ($locked === null) {
+                return true;
+            }
+            if ($locked->members()->whereNotNull('remote_key')->exists()) {
+                return false;
+            }
+
+            $locked->members()->delete();
+            $locked->delete();
+
+            return true;
+        });
     }
 
     private function markReview(Bundle $bundle, ?BundleMember $member, string $operation, string $reason): void

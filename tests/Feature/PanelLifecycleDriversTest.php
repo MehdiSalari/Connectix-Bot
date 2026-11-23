@@ -14,6 +14,7 @@ use App\Services\Panels\Drivers\RemnawaveDriver;
 use App\Services\Panels\Drivers\XuiDriver;
 use App\Services\Panels\PanelNodeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
@@ -99,6 +100,85 @@ class PanelLifecycleDriversTest extends TestCase
 
         Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/panel/api/inbounds/addClient'));
         Http::assertSent(fn (HttpRequest $request): bool => $request->hasHeader('Cookie', '3x-ui=session-token'));
+    }
+
+    public function test_xui_login_connection_failure_is_definite_pre_send(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            if (parse_url($request->url(), PHP_URL_PATH) === '/login') {
+                throw new ConnectionException('connection refused before login');
+            }
+
+            return Http::response(['success' => true], 200);
+        });
+
+        try {
+            (new XuiDriver($this->panel('xui', ['inbound_id' => '1'])))->create('local-user', 30, 10, 2, 'test');
+            $this->fail('A failed login must stop before the account mutation is sent.');
+        } catch (PanelDriverException $exception) {
+            $this->assertFalse($exception->ambiguous);
+        }
+
+        Http::assertNotSent(fn (HttpRequest $request): bool => str_ends_with($request->url(), '/panel/api/inbounds/addClient'));
+    }
+
+    public function test_xui_malformed_mutation_response_is_ambiguous(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/login') {
+                return Http::response(['success' => true], 200, ['Set-Cookie' => '3x-ui=session-token; Path=/']);
+            }
+            if ($path === '/panel/api/inbounds/get/1') {
+                return Http::response(['success' => true, 'obj' => [
+                    'protocol' => 'vless', 'settings' => json_encode(['clients' => []]),
+                ]], 200);
+            }
+            if ($path === '/panel/api/inbounds/addClient') {
+                return Http::response('not-json', 200);
+            }
+
+            return Http::response(['success' => true], 200);
+        });
+
+        try {
+            (new XuiDriver($this->panel('xui', ['inbound_id' => '1'])))->create('local-user', 30, 10, 2, 'test');
+            $this->fail('A mutation without a valid success envelope must be reviewed manually.');
+        } catch (PanelDriverException $exception) {
+            $this->assertTrue($exception->ambiguous);
+        }
+    }
+
+    public function test_xui_usage_read_failure_is_not_reported_as_zero_traffic(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/login') {
+                return Http::response(['success' => true], 200, ['Set-Cookie' => '3x-ui=session-token; Path=/']);
+            }
+            if ($path === '/panel/api/inbounds/get/1') {
+                return Http::response(['success' => true, 'obj' => [
+                    'protocol' => 'vless',
+                    'settings' => json_encode(['clients' => [[
+                        'email' => 'local-user', 'id' => 'client-uuid', 'enable' => true,
+                        'totalGB' => 1000, 'expiryTime' => (time() + 86400) * 1000,
+                    ]]]),
+                ]], 200);
+            }
+            if (str_contains($path, 'getClientTraffics')) {
+                return Http::response(['error' => 'upstream failure'], 500);
+            }
+
+            return Http::response(['success' => true], 200);
+        });
+
+        try {
+            (new XuiDriver($this->panel('xui', ['inbound_id' => '1'])))->get('local-user');
+            $this->fail('A traffic endpoint failure must invalidate the usage snapshot.');
+        } catch (PanelDriverException $exception) {
+            $this->assertFalse($exception->ambiguous, 'GET failure is retryable and does not represent a mutation.');
+            $this->assertSame(500, $exception->getCode());
+        }
     }
 
     public function test_remnawave_supports_account_lifecycle(): void
@@ -210,13 +290,17 @@ class PanelLifecycleDriversTest extends TestCase
     {
         $ambiguous = PanelDriverException::fromResponse('panel', 'POST', 500, 'server error');
         $timeout = PanelDriverException::fromResponse('panel', 'POST', 408, 'request timeout');
+        $redirect = PanelDriverException::fromResponse('panel', 'POST', 302, 'found');
         $definite = PanelDriverException::fromResponse('panel', 'POST', 422, 'invalid data');
         $readOnly = PanelDriverException::fromResponse('panel', 'GET', 500, 'server error');
+        $readOnlyRedirect = PanelDriverException::fromResponse('panel', 'GET', 302, 'found');
 
         $this->assertTrue($ambiguous->ambiguous);
         $this->assertTrue($timeout->ambiguous);
+        $this->assertTrue($redirect->ambiguous, 'A redirect may be returned after the panel has applied the mutation.');
         $this->assertFalse($definite->ambiguous);
         $this->assertFalse($readOnly->ambiguous);
+        $this->assertFalse($readOnlyRedirect->ambiguous);
     }
 
     public function test_pasarguard_falls_back_only_for_missing_routes_and_returns_null_for_a_missing_user(): void

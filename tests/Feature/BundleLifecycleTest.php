@@ -74,6 +74,52 @@ class BundleLifecycleTest extends TestCase
         (new BundleService($panels, $mapping))->setEnabled('BN1', true);
     }
 
+    public function test_definite_first_panel_create_rejection_discards_local_bundle_for_safe_payment_retry(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $primaryDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $primaryDriver->shouldReceive('create')->once()
+            ->andThrow(new PanelDriverException('validation rejected', 422, false));
+        $panels->shouldReceive('accountDriver')->with((int) $primary->id)->twice()->andReturn($primaryDriver);
+        $panels->shouldReceive('accountDriver')->with((int) $secondary->id)->once()->andReturn(Mockery::mock(PanelLifecycleDriverInterface::class));
+
+        try {
+            (new BundleService($panels, $mapping))->create('L'.$plan->id, '555', 789);
+            $this->fail('A definite rejection before any member is created must be retryable.');
+        } catch (PanelDriverException $exception) {
+            $this->assertFalse($exception->ambiguous);
+            $this->assertSame(422, $exception->getCode());
+        }
+
+        $this->assertDatabaseCount('bundles', 0);
+        $this->assertDatabaseCount('bundle_members', 0);
+    }
+
+    public function test_definite_rejection_after_an_earlier_remote_create_freezes_partial_bundle(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $primaryDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $secondaryDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $primaryDriver->shouldReceive('create')->once()->andReturn('remote-primary');
+        $secondaryDriver->shouldReceive('create')->once()
+            ->andThrow(new PanelDriverException('validation rejected', 422, false));
+        $panels->shouldReceive('accountDriver')->with((int) $primary->id)->twice()->andReturn($primaryDriver);
+        $panels->shouldReceive('accountDriver')->with((int) $secondary->id)->twice()->andReturn($secondaryDriver);
+
+        try {
+            (new BundleService($panels, $mapping))->create('L'.$plan->id, '555', 790);
+            $this->fail('A later rejection after a remote create is a partial outcome and needs review.');
+        } catch (PanelDriverException $exception) {
+            $this->assertTrue($exception->ambiguous);
+        }
+
+        $this->assertDatabaseHas('bundles', ['payment_id' => 790, 'status' => 'manual_review']);
+        $bundleId = (int) Bundle::query()->where('payment_id', 790)->value('id');
+        $this->assertDatabaseHas('bundle_members', [
+            'bundle_id' => $bundleId, 'panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'ok',
+        ]);
+    }
+
     public function test_subscription_endpoint_merges_only_allowlisted_panel_subscription_hosts(): void
     {
         [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
@@ -156,6 +202,35 @@ class BundleLifecycleTest extends TestCase
         $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'status' => 'active', 'used_bytes' => 0, 'devices' => 2]);
         $this->assertSame(0, (int) $bundle->members()->sum('used_bytes'));
         $this->assertSame(0, $bundle->members()->whereNotNull('pending_operation')->count());
+    }
+
+    public function test_definite_first_member_renew_rejection_releases_claim_for_safe_retry_or_refund(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('e', 32), 'username' => 'bundle-user', 'chat_id' => '555',
+            'plan_id' => $plan->id, 'primary_panel_id' => $primary->id, 'plan_title' => 'Old plan',
+            'total_bytes' => 100, 'expire_ts' => time() + 100, 'devices' => 1, 'status' => 'active',
+        ]);
+        $first = $bundle->members()->create(['panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'ok']);
+        $bundle->members()->create(['panel_id' => $secondary->id, 'remote_key' => 'remote-secondary', 'state' => 'ok']);
+        $driver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $driver->shouldReceive('renew')->once()->andThrow(new PanelDriverException('validation rejected', 422, false));
+        $panels->shouldReceive('accountDriver')->with((int) $primary->id)->once()->andReturn($driver);
+
+        try {
+            (new BundleService($panels, $mapping))->renew('BN'.$bundle->id, 'L'.$plan->id);
+            $this->fail('A definite rejection before any member was renewed must remain retryable.');
+        } catch (PanelDriverException $exception) {
+            $this->assertFalse($exception->ambiguous);
+            $this->assertSame(422, $exception->getCode());
+        }
+
+        $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'status' => 'active']);
+        $this->assertDatabaseHas('bundle_members', [
+            'id' => $first->id, 'state' => 'ok', 'pending_operation' => null,
+            'operation_started_at' => null,
+        ]);
     }
 
     public function test_enable_reset_and_delete_mutate_every_member_before_removing_bundle(): void
@@ -390,6 +465,93 @@ class BundleLifecycleTest extends TestCase
         $this->assertDatabaseHas('bundle_members', [
             'bundle_id' => $bundle->id, 'panel_id' => $secondary->id,
             'remote_key' => 'remote-secondary', 'state' => 'manual_review', 'pending_operation' => 'delete',
+        ]);
+    }
+
+    public function test_delete_freezes_before_mutating_any_member_when_another_remote_key_is_unknown(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('2', 32), 'username' => 'bundle-user', 'chat_id' => '555',
+            'plan_id' => $plan->id, 'primary_panel_id' => $primary->id, 'plan_title' => 'Gold',
+            'total_bytes' => 1000, 'expire_ts' => time() + 86400, 'devices' => 2, 'status' => 'active',
+        ]);
+        $bundle->members()->create(['panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'ok']);
+        $bundle->members()->create([
+            'panel_id' => $secondary->id, 'remote_key' => null, 'state' => 'creating',
+            'pending_operation' => 'create', 'operation_started_at' => now()->subSeconds(30),
+        ]);
+
+        try {
+            (new BundleService($panels, $mapping))->delete('BN'.$bundle->id);
+            $this->fail('A Bundle with an unknown remote member must be retained for manual review.');
+        } catch (PanelDriverException $exception) {
+            $this->assertTrue($exception->ambiguous);
+        }
+
+        $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'status' => 'manual_review']);
+        $this->assertDatabaseHas('bundle_members', [
+            'bundle_id' => $bundle->id, 'panel_id' => $primary->id, 'remote_key' => 'remote-primary',
+        ]);
+        $this->assertDatabaseHas('bundle_members', [
+            'bundle_id' => $bundle->id, 'panel_id' => $secondary->id,
+            'state' => 'manual_review', 'pending_operation' => 'create',
+        ]);
+    }
+
+    public function test_sync_due_freezes_stale_member_mutation_without_replaying_it(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('3', 32), 'username' => 'bundle-user', 'chat_id' => '555',
+            'plan_id' => $plan->id, 'primary_panel_id' => $primary->id, 'plan_title' => 'Gold',
+            'total_bytes' => 1000, 'expire_ts' => time() + 86400, 'devices' => 2, 'status' => 'active',
+        ]);
+        $member = $bundle->members()->create([
+            'panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'renewing',
+            'pending_operation' => 'renew', 'operation_started_at' => now()->subMinutes(3),
+        ]);
+        $secondStale = $bundle->members()->create([
+            'panel_id' => $secondary->id, 'remote_key' => 'remote-secondary', 'state' => 'limiting',
+            'pending_operation' => 'set_limit', 'operation_started_at' => now()->subMinutes(3),
+        ]);
+
+        $this->assertSame(0, (new BundleService($panels, $mapping))->syncDue());
+
+        $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'status' => 'manual_review']);
+        $this->assertDatabaseHas('bundle_members', [
+            'id' => $member->id, 'state' => 'manual_review', 'pending_operation' => 'renew',
+        ]);
+        $this->assertDatabaseHas('bundle_members', [
+            'id' => $secondStale->id, 'state' => 'manual_review', 'pending_operation' => 'set_limit',
+        ]);
+    }
+
+    public function test_sync_definite_limit_rejection_releases_claim_for_a_safe_later_retry(): void
+    {
+        [$plan, $primary, $secondary, $panels, $mapping] = $this->fixture();
+        $bundle = Bundle::query()->create([
+            'token' => str_repeat('4', 32), 'username' => 'bundle-user', 'chat_id' => '555',
+            'plan_id' => $plan->id, 'primary_panel_id' => $primary->id, 'plan_title' => 'Gold',
+            'total_bytes' => 1000, 'expire_ts' => time() + 86400, 'devices' => 2, 'status' => 'active',
+        ]);
+        $bundle->members()->create(['panel_id' => $primary->id, 'remote_key' => 'remote-primary', 'state' => 'ok']);
+        $bundle->members()->create(['panel_id' => $secondary->id, 'remote_key' => 'remote-secondary', 'state' => 'ok']);
+        $firstDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $secondDriver = Mockery::mock(PanelLifecycleDriverInterface::class);
+        $firstDriver->shouldReceive('get')->once()->andReturn(['used' => 100, 'sub' => '']);
+        $secondDriver->shouldReceive('get')->once()->andReturn(['used' => 200, 'sub' => '']);
+        $firstDriver->shouldReceive('setLimit')->once()->with('remote-primary', 800);
+        $secondDriver->shouldReceive('setLimit')->once()->with('remote-secondary', 900)
+            ->andThrow(new PanelDriverException('validation rejected', 422, false));
+        $panels->shouldReceive('accountDriver')->with((int) $primary->id)->twice()->andReturn($firstDriver);
+        $panels->shouldReceive('accountDriver')->with((int) $secondary->id)->twice()->andReturn($secondDriver);
+
+        $this->assertTrue((new BundleService($panels, $mapping))->syncBundle((int) $bundle->id));
+        $this->assertDatabaseHas('bundles', ['id' => $bundle->id, 'status' => 'active']);
+        $this->assertDatabaseHas('bundle_members', [
+            'bundle_id' => $bundle->id, 'panel_id' => $secondary->id,
+            'state' => 'ok', 'pending_operation' => null, 'operation_started_at' => null,
         ]);
     }
 

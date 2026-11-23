@@ -108,12 +108,17 @@ class XuiDriver implements PanelLifecycleDriverInterface
             $form['twoFactorCode'] = $otp;
         }
 
-        $login = Http::asForm()->acceptJson()
-            ->connectTimeout(10)
-            ->timeout(30)
-            ->withoutRedirecting()
-            ->withOptions(['verify' => $verify])
-            ->post($this->url('/login'), $form);
+        try {
+            $login = Http::asForm()->acceptJson()
+                ->connectTimeout(10)
+                ->timeout(30)
+                ->withoutRedirecting()
+                ->withOptions(['verify' => $verify])
+                ->post($this->url('/login'), $form);
+        } catch (ConnectionException) {
+            // Authentication happens before the account mutation is sent.
+            throw new PanelDriverException('ارتباط برای ورود به 3x-ui برقرار نشد؛ عملیات روی اکانت ارسال نشده است.', 0, false);
+        }
 
         if ($login->status() !== 200 || ! $login->json('success')) {
             return null;
@@ -153,10 +158,17 @@ class XuiDriver implements PanelLifecycleDriverInterface
 
         $data = $response->json();
         if (! is_array($data)) {
+            if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+                throw new PanelDriverException('پاسخ 3x-ui پس از درخواست تغییردهنده قابل تأیید نیست.', $response->status(), true, $response->body());
+            }
+
             return [];
         }
         if (array_key_exists('success', $data) && ! $data['success']) {
             throw new PanelDriverException('درخواست 3x-ui رد شد: '.(string) ($data['msg'] ?? 'unknown error'), 400, false, $response->body());
+        }
+        if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true) && ! array_key_exists('success', $data)) {
+            throw new PanelDriverException('پاسخ 3x-ui وضعیت موفقیت mutation را مشخص نمی‌کند؛ بررسی دستی لازم است.', $response->status(), true, $response->body());
         }
 
         return $data;
@@ -258,8 +270,13 @@ class XuiDriver implements PanelLifecycleDriverInterface
                 $down = (int) ($traffic['obj']['down'] ?? 0);
                 $limit = (int) ($traffic['obj']['total'] ?? $limit);
             }
-        } catch (PanelDriverException) {
-            // The traffic row may not exist yet; keep the zero counters.
+        } catch (PanelDriverException $exception) {
+            // Only an absent traffic row is equivalent to zero usage. A
+            // transport/server failure must abort the snapshot so pooled
+            // limits are never recalculated from invented zero counters.
+            if ($exception->getCode() !== 404) {
+                throw $exception;
+            }
         }
 
         $expiryMs = (int) ($client['expiryTime'] ?? 0);
