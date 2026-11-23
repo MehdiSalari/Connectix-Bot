@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Services\Setup\SetupOperationLock;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -23,6 +24,9 @@ use RuntimeException;
  *    setting or a comment;
  *  - values are quoted and escaped, so a password with a space, a `#` or a `$`
  *    survives the round trip instead of being truncated.
+ *
+ * Existing non-empty values survive empty re-run inputs, and every changed
+ * existing file is copied to private storage before an atomic replacement.
  *
  * Nothing here logs or returns a value; callers decide what to show, and the
  * wizard never shows a secret back.
@@ -86,50 +90,118 @@ class EnvWriter
      */
     public function set(array $values): static
     {
-        $this->ensureFile();
+        $result = app(SetupOperationLock::class)->run(function () use ($values): bool {
+            if (is_link($this->path())) {
+                throw new RuntimeException('The .env file must not be a symbolic link.');
+            }
+            $this->ensureFile();
 
-        $lines = $this->lines();
-        $written = [];
+            $lines = $this->lines();
+            $written = [];
 
-        foreach ($values as $key => $value) {
-            $this->assertKey($key);
+            foreach ($values as $key => $value) {
+                $this->assertKey($key);
 
-            $line = $value === null ? null : $key.'='.$this->quote($value);
-            $index = $this->indexOf($lines, $key);
+                $line = $value === null ? null : $key.'='.$this->quote($value);
+                $index = $this->indexOf($lines, $key);
 
-            if ($index === null) {
-                if ($line !== null) {
-                    $lines[] = $line;
-                    $written[] = $key;
+                if ($index === null) {
+                    if ($line !== null) {
+                        $lines[] = $line;
+                        $written[] = $key;
+                    }
+
+                    continue;
                 }
 
-                continue;
+                // Match v8 setup.php: an empty field on a re-run must not erase
+                // a previously configured non-empty credential or setting.
+                if ($value === '' && $this->unquote(trim(substr(trim($lines[$index]), strlen($key) + 1))) !== '') {
+                    continue;
+                }
+
+                if ($line === null) {
+                    unset($lines[$index]);
+                } else {
+                    $lines[$index] = $line;
+                }
+
+                $written[] = $key;
             }
 
-            if ($line === null) {
-                unset($lines[$index]);
-            } else {
-                $lines[$index] = $line;
+            // Empty re-run inputs that preserve every existing value are a true
+            // no-op: do not reformat the file or create a redundant secret backup.
+            if ($written === []) {
+                $this->lastWritten = [];
+
+                return true;
             }
 
-            $written[] = $key;
+            $contents = rtrim(implode(PHP_EOL, array_values($lines)));
+
+            if ($contents !== '') {
+                $contents .= PHP_EOL;
+            }
+
+            $path = $this->path();
+            $current = is_file($path) ? file_get_contents($path) : false;
+            if ($current === false) {
+                throw new RuntimeException('The .env file could not be read before writing.');
+            }
+
+            if ($current !== $contents) {
+                $this->backupBeforeChange($path);
+                $temporary = $path.'.'.bin2hex(random_bytes(6)).'.tmp';
+                if (@file_put_contents($temporary, $contents, LOCK_EX) === false) {
+                    throw new RuntimeException('The temporary .env file could not be written.');
+                }
+                @chmod($temporary, 0600);
+
+                if (! @rename($temporary, $path)) {
+                    @unlink($temporary);
+                    throw new RuntimeException('The .env file could not be replaced atomically.');
+                }
+            }
+
+            $this->lastWritten = $written;
+
+            return true;
+        });
+
+        if ($result === false) {
+            throw new RuntimeException('Another setup operation is in progress. Please retry shortly.');
         }
-
-        $contents = rtrim(implode(PHP_EOL, array_values($lines)));
-
-        if ($contents !== '') {
-            $contents .= PHP_EOL;
-        }
-
-        if (@file_put_contents($this->path(), $contents, LOCK_EX) === false) {
-            // The key names are safe to show; the values are not, and they are
-            // not in this message.
-            throw new RuntimeException('The .env file could not be written. Check its permissions: '.$this->path());
-        }
-
-        $this->lastWritten = $written;
 
         return $this;
+    }
+
+    private function backupBeforeChange(string $path): void
+    {
+        if (! is_file($path)) {
+            return;
+        }
+
+        $directory = (string) config('setup.env_backup_directory', storage_path('app/connectix/env-backups'));
+        if (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory)) {
+            throw new RuntimeException('The private environment backup directory could not be created.');
+        }
+        if (is_link($directory) || ! is_writable($directory)) {
+            throw new RuntimeException('The private environment backup directory is not safe or writable.');
+        }
+        @chmod($directory, 0700);
+
+        $backup = $directory.'/env-'.now()->format('Ymd-His').'-'.bin2hex(random_bytes(4)).'.bak';
+        if (! @copy($path, $backup)) {
+            throw new RuntimeException('The current environment file could not be backed up; no changes were made.');
+        }
+        @chmod($backup, 0600);
+
+        // Keep a small recovery window without accumulating credentials forever.
+        $backups = glob($directory.'/env-*.bak') ?: [];
+        usort($backups, static fn (string $left, string $right): int => (filemtime($right) ?: 0) <=> (filemtime($left) ?: 0));
+        foreach (array_slice($backups, 10) as $oldBackup) {
+            @unlink($oldBackup);
+        }
     }
 
     /**

@@ -9,6 +9,7 @@ use App\Enums\SetupStep;
 use App\Http\Controllers\Controller;
 use App\Models\Admin;
 use App\Services\Connectix\ConnectixService;
+use App\Services\Features\DbBackupAdminService;
 use App\Services\Migration\LegacyImportService;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Setup\DatabaseTester;
@@ -16,7 +17,9 @@ use App\Services\Setup\ImportProgress;
 use App\Services\Setup\ImportSpawner;
 use App\Services\Setup\InstallationService;
 use App\Services\Setup\SetupImporter;
+use App\Services\Setup\SetupOperationLock;
 use App\Services\Setup\SetupStateStore;
+use App\Services\Setup\SetupUnlockService;
 use App\Services\Setup\SetupWizard;
 use App\Services\Telegram\TelegramService;
 use App\Support\EnvWriter;
@@ -59,6 +62,8 @@ class SetupWizardController extends Controller
         private readonly PanelSettingsService $settings,
         private readonly SetupImporter $importer,
         private readonly ImportSpawner $spawner,
+        private readonly SetupOperationLock $operationLock,
+        private readonly SetupUnlockService $unlock,
     ) {}
 
     // -----------------------------------------------------------------
@@ -143,7 +148,48 @@ class SetupWizardController extends Controller
         $this->store->markStarted(SetupStep::Migrations->value);
 
         try {
-            $exit = Artisan::call('migrate', ['--force' => true], $this->migrationOutput());
+            $result = $this->operationLock->run(function (): array {
+                // Take a private, consistent snapshot before any schema upgrade.
+                // A failed/incomplete backup aborts the migration rather than
+                // leaving an operator without a recovery point.
+                $backup = DbBackupAdminService::buildSetupSnapshot();
+                if (! is_file($backup) || ! is_file($backup.'.manifest.json')) {
+                    throw new \RuntimeException('The pre-upgrade database backup could not be verified.');
+                }
+
+                // Use the configured cache store when its database table exists,
+                // so this mutex coordinates with ordinary `artisan migrate`
+                // invocations. On a fresh install the cache table is not there
+                // yet, so use the shared file store until its migration is run.
+                $cache = app('cache');
+                $previousStore = $cache->getDefaultDriver();
+                $databaseCacheTable = (string) config('cache.stores.database.table', 'cache');
+                $databaseCacheLockTable = (string) config('cache.stores.database.lock_table', 'cache_locks');
+                $cacheSchema = Schema::connection(config('cache.stores.database.connection'));
+                if ($previousStore === 'database'
+                    && (! $cacheSchema->hasTable($databaseCacheTable) || ! $cacheSchema->hasTable($databaseCacheLockTable))) {
+                    $cache->setDefaultDriver('file');
+                }
+                try {
+                    $exit = Artisan::call('migrate', [
+                        '--force' => true,
+                        '--isolated' => 75,
+                    ], $this->migrationOutput());
+                } finally {
+                    $cache->setDefaultDriver($previousStore);
+                }
+
+                return ['exit' => $exit, 'backup' => basename($backup)];
+            });
+
+            if ($result === false) {
+                $this->store->markFailed(SetupStep::Migrations->value, 'setup operation already running');
+
+                return redirect()->route('setup.show', ['step' => SetupStep::Migrations->value])
+                    ->withErrors(['migrations' => 'عملیات نصب یا به‌روزرسانی دیگری در حال اجرا است؛ کمی بعد دوباره تلاش کنید.']);
+            }
+
+            $exit = (int) $result['exit'];
         } catch (Throwable $e) {
             Log::error('The installer could not run the migrations.', ['detail' => $this->redact($e->getMessage())]);
 
@@ -154,13 +200,19 @@ class SetupWizardController extends Controller
         }
 
         $log = trim(Artisan::output());
+        $log = trim($log.PHP_EOL.'Pre-upgrade database backup: '.$result['backup']);
 
         if ($exit !== 0) {
             $this->store->markFailed(SetupStep::Migrations->value, 'migrate exited with '.$exit);
 
+            $message = $exit === 75
+                ? 'اجرای migration دیگری در حال انجام است؛ کمی بعد دوباره تلاش کنید.'
+                : 'اجرای migration ها ناموفق بود.';
+
             return redirect()->route('setup.show', ['step' => SetupStep::Migrations->value])
-                ->withErrors(['migrations' => 'اجرای migration ها ناموفق بود.'])
-                ->with('log', $log);
+                ->withErrors(['migrations' => $message])
+                ->with('log', $log)
+                ->with('backup', $result['backup']);
         }
 
         $missing = $this->installation->missingTables();
@@ -170,12 +222,24 @@ class SetupWizardController extends Controller
 
             return redirect()->route('setup.show', ['step' => SetupStep::Migrations->value])
                 ->withErrors(['migrations' => 'این جدول‌ها ساخته نشدند: '.implode('، ', $missing)])
-                ->with('log', $log);
+                ->with('log', $log)
+                ->with('backup', $result['backup']);
+        }
+
+        $pending = $this->installation->pendingMigrations();
+        if ($pending !== []) {
+            $this->store->markFailed(SetupStep::Migrations->value, 'pending migrations remain');
+
+            return redirect()->route('setup.show', ['step' => SetupStep::Migrations->value])
+                ->withErrors(['migrations' => 'برخی migration ها اجرا نشده‌اند: '.implode('، ', $pending)])
+                ->with('log', $log)
+                ->with('backup', $result['backup']);
         }
 
         return redirect()->route('setup.show', ['step' => SetupStep::Connectix->value])
             ->with('status', 'جدول‌های لازم ساخته شدند.')
-            ->with('log', $log);
+            ->with('log', $log)
+            ->with('backup', $result['backup']);
     }
 
     /**
@@ -376,6 +440,7 @@ class SetupWizardController extends Controller
             'token' => $panelToken,
             'chat_id' => $chatId,
             'role' => (string) ($data['role'] ?? AdminRole::Admin->value),
+            'is_active' => true,
         ];
 
         if (! $primaryExists || (bool) $admin?->is_primary) {
@@ -683,6 +748,13 @@ class SetupWizardController extends Controller
         }
 
         $this->installation->markCompleted();
+        try {
+            $this->unlock->clear();
+        } catch (Throwable $exception) {
+            Log::warning('The setup unlock could not be removed after successful installation.', [
+                'exception' => $exception::class,
+            ]);
+        }
 
         return redirect()->route('setup.done')
             ->with('status', 'نصب با موفقیت انجام شد.')

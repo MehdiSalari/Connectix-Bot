@@ -15,11 +15,13 @@ use App\Services\Setup\ImportProgress;
 use App\Services\Setup\ImportSpawner;
 use App\Services\Setup\InstallationService;
 use App\Services\Setup\SetupStateStore;
+use App\Services\Setup\SetupUnlockService;
 use App\Support\EnvWriter;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
@@ -52,6 +54,12 @@ class SetupTest extends TestCase
 
     private string $keyFile;
 
+    private string $envBackupDirectory;
+
+    private string $databaseBackupDirectory;
+
+    private string $unlockFile;
+
     /**
      * The sqlite file this test class runs against. A real file rather than the
      * suite's `:memory:` default, because the database step is allowed to change
@@ -79,15 +87,19 @@ class SetupTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$databaseFile = self::scratchPath('setup-suite.sqlite');
+        // A stable filename let concurrent PHPUnit workers corrupt each other's
+        // installer database. Keep each PHP process/run on its own SQLite file.
+        self::$databaseFile = self::scratchPath('setup-suite-'.getmypid().'-'.bin2hex(random_bytes(6)).'.sqlite');
     }
 
     public static function tearDownAfterClass(): void
     {
         // Windows keeps the file locked while the last connection is closing, so
         // this is best effort: the directory is a scratch one and is gitignored.
-        if (is_file(self::$databaseFile)) {
-            @unlink(self::$databaseFile);
+        foreach ([self::$databaseFile, self::$databaseFile.'-journal', self::$databaseFile.'-wal', self::$databaseFile.'-shm'] as $path) {
+            if (is_file($path)) {
+                @unlink($path);
+            }
         }
     }
 
@@ -113,6 +125,9 @@ class SetupTest extends TestCase
         $this->stateFile = storage_path('framework/testing/'.uniqid('setup', true).'.json');
         $this->envFile = storage_path('framework/testing/'.uniqid('setup', true).'.env');
         $this->keyFile = storage_path('framework/testing/'.uniqid('setup', true).'.key');
+        $this->envBackupDirectory = storage_path('framework/testing/'.uniqid('setup-env-backups', true));
+        $this->databaseBackupDirectory = storage_path('framework/testing/'.uniqid('setup-db-backups', true));
+        $this->unlockFile = storage_path('framework/testing/'.uniqid('setup-unlock', true).'.json');
 
         foreach (array_keys((array) config('setup.config_map')) as $key) {
             if ($key !== 'DB_DATABASE') {
@@ -133,6 +148,9 @@ class SetupTest extends TestCase
             'connectix_bot.connectix.token' => null,
             'connectix_bot.admin_ids' => [],
             'setup.key_file' => $this->keyFile,
+            'setup.env_backup_directory' => $this->envBackupDirectory,
+            'setup.database_backup_directory' => $this->databaseBackupDirectory,
+            'setup.unlock_file' => $this->unlockFile,
         ]);
     }
 
@@ -173,9 +191,15 @@ class SetupTest extends TestCase
             $_SERVER[$key] = $value;
         }
 
-        foreach ([$this->stateFile, $this->envFile, $this->keyFile] as $path) {
+        foreach ([$this->stateFile, $this->envFile, $this->keyFile, $this->unlockFile] as $path) {
             if (is_file($path)) {
                 unlink($path);
+            }
+        }
+
+        foreach ([$this->envBackupDirectory, $this->databaseBackupDirectory] as $directory) {
+            if (is_dir($directory)) {
+                File::deleteDirectory($directory);
             }
         }
     }
@@ -371,6 +395,7 @@ class SetupTest extends TestCase
         foreach (config('setup.tables') as $table) {
             $this->assertTrue(Schema::hasTable($table), $table.' was not created.');
         }
+        $this->assertSame([], app(InstallationService::class)->pendingMigrations());
     }
 
     #[Test]
@@ -383,6 +408,39 @@ class SetupTest extends TestCase
         $this->post('/setup/migrations')->assertRedirect('/setup/connectix');
 
         $this->assertSame(1, DB::table('users')->where('chat_id', 'keep-me')->count());
+        $backup = (string) session('backup');
+        $this->assertNotSame('', $backup);
+        $this->assertFileExists($this->databaseBackupDirectory.'/'.$backup);
+        $this->assertFileExists($this->databaseBackupDirectory.'/'.$backup.'.manifest.json');
+        $this->assertStringContainsString("'keep-me'", (string) file_get_contents($this->databaseBackupDirectory.'/'.$backup));
+
+        // Re-running the wizard is a no-op for schema/data and must not duplicate
+        // already recorded migrations or erase the row again.
+        $this->post('/setup/migrations')->assertRedirect('/setup/connectix');
+        $this->assertSame(1, DB::table('users')->where('chat_id', 'keep-me')->count());
+        $this->assertSame([], app(InstallationService::class)->pendingMigrations());
+    }
+
+    #[Test]
+    public function create_table_migrations_can_resume_after_a_partial_schema_write(): void
+    {
+        $recoveryCases = [
+            '0001_01_01_000001_create_cache_table.php' => 'cache_locks',
+            '0001_01_01_000002_create_jobs_table.php' => 'failed_jobs',
+            '2026_01_01_000003_create_panel_settings_table.php' => 'panel_settings',
+            '2026_10_13_000001_create_reseller_tables.php' => 'reseller_commissions',
+            '2026_10_13_000004_create_gateway_crypto_tables.php' => 'crypto_hashes',
+            '2026_10_13_000005_create_loyalty_panel_tables.php' => 'loyalty_codes',
+            '2026_10_13_000006_create_notification_lifecycle_tables.php' => 'coupon_restrictions',
+            '2026_11_22_000004_create_sms_payment_dedupes_table.php' => 'sms_payment_dedupes',
+        ];
+
+        foreach ($recoveryCases as $file => $missingTable) {
+            Schema::dropIfExists($missingTable);
+            $migration = require database_path('migrations/'.$file);
+            $migration->up();
+            $this->assertTrue(Schema::hasTable($missingTable), $file.' did not recreate '.$missingTable.'.');
+        }
     }
 
     #[Test]
@@ -494,13 +552,21 @@ class SetupTest extends TestCase
     {
         $this->configureApplication(withoutAdmin: true);
 
-        $this->post('/setup/admin', [
+        $adminResponse = $this->post('/setup/admin', [
             'email' => 'owner@example.com',
             'password' => 'a-strong-password',
             'password_confirmation' => 'a-strong-password',
             'chat_id' => '123456789',
             'role' => 'admin',
         ])->assertRedirect('/setup/bot-config');
+
+        $unlockCookie = $adminResponse->getCookie(SetupUnlockService::COOKIE);
+        $this->assertNotNull($unlockCookie, 'fresh setup must issue a browser-bound continuation cookie');
+        $unlockRecord = json_decode((string) file_get_contents($this->unlockFile), true);
+        $this->assertSame('fresh', $unlockRecord['mode'] ?? null);
+        $this->assertSame(hash('sha256', $unlockCookie->getValue()), $unlockRecord['hash'] ?? null);
+        $this->withCookie(SetupUnlockService::COOKIE, $unlockCookie->getValue())
+            ->withHeader('Origin', (string) config('app.url'));
 
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
 
@@ -523,13 +589,19 @@ class SetupTest extends TestCase
         $this->configureApplication(withoutAdmin: true);
         Http::fake();
 
-        $this->post('/setup/admin', [
+        $response = $this->post('/setup/admin', [
             'email' => 'owner@example.com',
             'password' => 'a-strong-password',
             'password_confirmation' => 'a-strong-password',
             'chat_id' => '123456789',
             'role' => 'admin',
         ])->assertRedirect('/setup/bot-config');
+
+        $unlockCookie = $response->getCookie(SetupUnlockService::COOKIE);
+        $this->assertNotNull($unlockCookie, 'the first admin step must preserve the v8 browser unlock cookie');
+        $unlockRecord = json_decode((string) file_get_contents($this->unlockFile), true);
+        $this->assertSame(hash('sha256', $unlockCookie->getValue()), $unlockRecord['hash'] ?? null);
+        $this->withCookie(SetupUnlockService::COOKIE, $unlockCookie->getValue());
 
         $this->assertTrue(app(InstallationService::class)->isInstalled());
 
@@ -685,14 +757,80 @@ class SetupTest extends TestCase
     }
 
     #[Test]
+    public function the_installer_is_closed_to_a_non_primary_administrator(): void
+    {
+        $this->configureApplication();
+        $secondary = Admin::query()->create([
+            'email' => 'secondary@example.com',
+            'password' => 'secondary-password',
+            'token' => 'token',
+            'chat_id' => '2',
+            'role' => AdminRole::Admin->value,
+            'is_primary' => false,
+        ]);
+
+        $this->actingAs($secondary, 'admin')->get('/setup')->assertNotFound();
+    }
+
+    #[Test]
+    public function the_primary_admin_can_unlock_the_installer_for_this_browser_only(): void
+    {
+        $this->configureApplication();
+        $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
+
+        $response = $this->actingAs($admin, 'admin')->post(route('admin.features.store'), ['form' => 'setup_unlock']);
+        $response->assertRedirect(route('setup.index'));
+        $cookie = $response->getCookie(SetupUnlockService::COOKIE);
+        $this->assertNotNull($cookie);
+        $this->assertTrue($cookie->isHttpOnly());
+        $this->assertSame('lax', strtolower((string) $cookie->getSameSite()));
+
+        $this->withCookie(SetupUnlockService::COOKIE, $cookie->getValue())
+            ->withHeader('Origin', (string) config('app.url'))
+            ->get(route('setup.index'))
+            ->assertRedirect();
+    }
+
+    #[Test]
+    public function a_non_primary_admin_cannot_issue_a_setup_unlock(): void
+    {
+        $this->configureApplication();
+        $secondary = Admin::query()->create([
+            'email' => 'secondary-unlock@example.com',
+            'password' => 'secondary-password',
+            'token' => 'token',
+            'chat_id' => '3',
+            'role' => AdminRole::Admin->value,
+            'is_primary' => false,
+        ]);
+
+        $this->actingAs($secondary, 'admin')
+            ->post(route('admin.features.store'), ['form' => 'setup_unlock'])
+            ->assertForbidden();
+        $this->assertFileDoesNotExist($this->unlockFile);
+    }
+
+    #[Test]
+    public function installed_setup_post_requires_a_same_origin_request(): void
+    {
+        $this->configureApplication();
+        $this->actingAsOwner();
+
+        $this->withHeader('Origin', 'https://attacker.example')
+            ->post('/setup/reset', ['confirm' => '1'])
+            ->assertNotFound();
+    }
+
+    #[Test]
     public function an_administrator_can_re_open_the_installer(): void
     {
         $this->configureApplication();
 
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
 
-        $this->actingAs($admin, 'admin')->get('/setup')->assertRedirect('/setup/complete');
-        $this->actingAs($admin, 'admin')->get('/setup/complete')->assertOk();
+        $this->actingAsOwner();
+        $this->get('/setup')->assertRedirect('/setup/complete');
+        $this->get('/setup/complete')->assertOk();
     }
 
     #[Test]
@@ -703,7 +841,8 @@ class SetupTest extends TestCase
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
         DB::table('users')->insert(['chat_id' => 'keep-me']);
 
-        $this->actingAs($admin, 'admin')->post('/setup/reset', ['confirm' => '1'])
+        $this->actingAsOwner();
+        $this->post('/setup/reset', ['confirm' => '1'])
             ->assertRedirect('/setup');
 
         $this->assertFileDoesNotExist($this->stateFile);
@@ -719,7 +858,8 @@ class SetupTest extends TestCase
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
         app(SetupStateStore::class)->markCompleted();
 
-        $this->actingAs($admin, 'admin')->post('/setup/reset')
+        $this->actingAsOwner();
+        $this->post('/setup/reset')
             ->assertSessionHasErrors('reset');
 
         $this->assertFileExists($this->stateFile);
@@ -839,8 +979,13 @@ class SetupTest extends TestCase
             return Http::response(['data' => []], 200);
         });
 
-        $this->post('/setup/import', ['action' => 'panel'])
-            ->assertRedirect('/setup/import');
+        $this->actingAsOwner();
+        $response = $this->post('/setup/import', ['action' => 'panel']);
+        $response->assertRedirect('/setup/import');
+        $unlockCookie = $response->getCookie(SetupUnlockService::COOKIE);
+        if ($unlockCookie !== null) {
+            $this->withCookie(SetupUnlockService::COOKIE, $unlockCookie->getValue());
+        }
 
         $this->assertSame(240, Client::count(), 'every page of the panel must be imported, not just the first 5');
 
@@ -952,8 +1097,12 @@ class SetupTest extends TestCase
 
         // No Http::fake and no import work in this process: a dispatched run
         // does all its HTTP in the child, which is the point of the driver.
-        $this->post('/setup/import', ['action' => 'panel'])
-            ->assertRedirect('/setup/import');
+        $response = $this->post('/setup/import', ['action' => 'panel']);
+        $response->assertRedirect('/setup/import');
+        $unlockCookie = $response->getCookie(SetupUnlockService::COOKIE);
+        if ($unlockCookie !== null) {
+            $this->withCookie(SetupUnlockService::COOKIE, $unlockCookie->getValue());
+        }
 
         $this->assertCount(1, $spawner->dispatched, 'the wizard must spawn exactly one child');
         $this->assertSame('panel', $spawner->dispatched[0]['action']);
@@ -964,7 +1113,7 @@ class SetupTest extends TestCase
         $progress = ImportProgress::read();
         $this->assertTrue($progress['active'], 'dispatch must mark the run active before spawning');
 
-        $this->getJson('/setup/import/progress')
+        $this->withCredentials()->getJson('/setup/import/progress')
             ->assertOk()
             ->assertJsonPath('active', true)
             ->assertJsonPath('action', 'panel');
@@ -978,6 +1127,7 @@ class SetupTest extends TestCase
     {
         $this->configureApplication();
         $this->actingAsOwner();
+        ImportProgress::finish('test reset');
         config(['setup.import_driver' => 'process']);
 
         $spawner = new class extends ImportSpawner
@@ -1128,6 +1278,8 @@ class SetupTest extends TestCase
                 'token' => 'panel-token',
                 'chat_id' => '123456789',
                 'role' => AdminRole::Admin->value,
+                'is_primary' => true,
+                'is_active' => true,
             ],
         );
     }
@@ -1159,6 +1311,9 @@ class SetupTest extends TestCase
         $admin = Admin::query()->where('email', 'owner@example.com')->firstOrFail();
 
         $this->actingAs($admin, 'admin');
+        $token = app(SetupUnlockService::class)->grantAdmin(request(), (int) $admin->getKey());
+        $this->withCookie(SetupUnlockService::COOKIE, $token)
+            ->withHeader('Origin', (string) config('app.url'));
 
         return $admin;
     }

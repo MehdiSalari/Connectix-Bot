@@ -29,6 +29,15 @@ return [
     */
     'env_file' => env('CONNECTIX_SETUP_ENV_FILE', base_path('.env')),
 
+    // Private, versioned copies made before the wizard changes an existing .env.
+    'env_backup_directory' => env('CONNECTIX_SETUP_ENV_BACKUP_DIRECTORY', storage_path('app/connectix/env-backups')),
+
+    // Private snapshots taken immediately before the setup wizard runs migrations.
+    'database_backup_directory' => env('CONNECTIX_SETUP_DATABASE_BACKUP_DIRECTORY', storage_path('app/backups')),
+
+    // Hash-only, private record for the browser-bound temporary setup unlock.
+    'unlock_file' => env('CONNECTIX_SETUP_UNLOCK_FILE', storage_path('app/private/setup/.unlock')),
+
     /*
     | Where the generated encryption key is cached when `.env` cannot be written,
     | which is the normal case on a shared host where only `storage/` belongs to

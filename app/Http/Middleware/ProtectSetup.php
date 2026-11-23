@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Services\Setup\InstallationService;
+use App\Services\Setup\SetupUnlockService;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -19,10 +20,9 @@ use Symfony\Component\HttpFoundation\Response;
  *  - an application that is not installed yet has no admin to authenticate, so
  *    the wizard is open. There is nothing to protect yet, which is exactly the
  *    state the first-run flow exists for.
- *  - an installed application exposes the wizard only to a signed in
- *    administrator with the `admin` role. For anyone else it answers 404 rather
- *    than 403: the existence of the installer is itself information, and legacy
- *    left `/setup/setup.php` reachable for years.
+ *  - an installed application exposes the wizard only to its primary admin.
+ *    Legacy `_guard.php` bound its temporary unlock to the primary/super admin;
+ *    the rewrite keeps that authority boundary and answers 404 for everyone else.
  *
  * This is the "Setup must not allow creating a new Admin without authorization"
  * requirement: the admin step, which creates or updates an admins row, runs
@@ -32,29 +32,53 @@ class ProtectSetup
 {
     public function __construct(
         private readonly InstallationService $installation,
+        private readonly SetupUnlockService $unlock,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
     {
         if (! $this->installation->isInstalled()) {
+            // v8 grants this browser a one-hour key on the first setup POST so
+            // progress polling and later steps continue after schema creation.
+            if ($request->isMethod('post')) {
+                $this->unlock->grantFresh($request);
+            }
+
             return $next($request);
         }
 
         // The one request that follows a successful install is still the person
-        // who installed it, and they are not signed in anywhere: the application
-        // only became installed a moment ago. Their own session is the proof, so
-        // the closing report is reachable and every other step stays shut.
+        // who installed it; the completion marker lets the final report render
+        // after the temporary unlock has been removed.
         if ($request->routeIs('setup.done') && $this->justCompleted($request)) {
+            return $next($request);
+        }
+
+        $unlock = $this->unlock->record($request);
+        if ($unlock === null) {
+            abort(404);
+        }
+
+        if ($unlock['mode'] === 'fresh') {
             return $next($request);
         }
 
         $admin = Auth::guard('admin')->user();
 
-        if ($admin !== null && $admin->isAdmin()) {
-            return $next($request);
+        if ($admin === null
+            || ! $admin->isAdmin()
+            || ! (bool) $admin->is_active
+            || ! (bool) $admin->is_primary
+            || (int) $admin->getKey() !== (int) ($unlock['admin_id'] ?? 0)
+        ) {
+            abort(404);
         }
 
-        abort(404);
+        if ($request->isMethod('post') && ! $this->unlock->sameOrigin($request)) {
+            abort(404);
+        }
+
+        return $next($request);
     }
 
     private function justCompleted(Request $request): bool
