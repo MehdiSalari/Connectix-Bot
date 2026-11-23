@@ -69,11 +69,18 @@ class CronWiringTest extends TestCase
         $this->assertContains('notifications-due', $names);
         $this->assertContains('winback-queued', $names);
         $this->assertContains('db-backup-due', $names);
+        $this->assertContains('crypto-poll', $names);
+        $this->assertContains('gateway-auto-verify', $names);
+        $this->assertContains('gateway-expiry-sweep', $names);
         $this->assertContains('bundle-sync', $names);
         $this->assertContains('bundle-hot-sync', $names);
         $this->assertContains('extra-traffic-reconcile', $names);
         $this->assertContains('auto-renew-due', $names);
         $this->assertContains('gift-redemption-reconcile', $names);
+        $this->assertContains('gateway-report-due', $names);
+        $this->assertContains('health-monitor', $names);
+        $this->assertContains('laravel-scheduler-heartbeat', $names);
+        $this->assertContains('broadcast-lifecycle', $names);
     }
 
     private function makeDueClient(string $chatId, int $daysFromNow): void
@@ -219,7 +226,9 @@ class CronWiringTest extends TestCase
         ]);
         $this->assertFalse(DbBackupAdminService::isDue(Carbon::now('Asia/Tehran')));
 
-        // Enabled, never sent → due immediately (fork: empty last_sent_at).
+        // Enabling a fresh schedule stamps the activation time; the next
+        // completed scheduled slot after that timestamp becomes due.
+        Carbon::setTestNow(Carbon::parse('2026-10-13 10:00', 'Asia/Tehran'));
         DbBackupAdminService::save([
             'enabled' => true,
             'frequency' => 'daily',

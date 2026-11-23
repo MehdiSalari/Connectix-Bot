@@ -10,6 +10,8 @@ use App\Telegram\Handlers\AccountHandler;
 use App\Telegram\Handlers\AddAccountHandler;
 use App\Telegram\Handlers\AdminHandler;
 use App\Telegram\Handlers\AutoRenewHandler;
+use App\Telegram\Handlers\BroadcastHandler;
+use App\Telegram\Handlers\BundleSlugHandler;
 use App\Telegram\Handlers\CouponHandler;
 use App\Telegram\Handlers\CryptoHandler;
 use App\Telegram\Handlers\CustomPlanHandler;
@@ -55,6 +57,8 @@ class HandlerRegistry
      */
     private const HANDLERS = [
         StartHandler::class,
+        BundleSlugHandler::class,
+        BroadcastHandler::class,
         GiftHandler::class,
         AutoRenewHandler::class,
         ExtraTrafficHandler::class,
