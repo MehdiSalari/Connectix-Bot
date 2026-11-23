@@ -33,6 +33,21 @@
         </div>
 
         <div class="card-body">
+            <div class="alert alert-info" style="margin-bottom:16px">
+                <strong>تخصیص از تلگرام</strong>
+                <p>برای ثبت ایموجی پرمیوم، «تنظیم از تلگرام» را بزنید و یک ایموجی را در گفت‌وگوی خصوصی ربات با ادمین اصلی ارسال کنید. درخواست پس از ۱۵ دقیقه منقضی می‌شود.</p>
+                @if ($canManageEmojis)
+                    <button type="button" class="btn btn-secondary" id="emoji-inbox-wait">دریافت شناسه ایموجی از تلگرام</button>
+                    @if ($canAssignStart)
+                        <button type="button" class="btn btn-secondary" id="emoji-start-assign">تنظیم ایموجی ابتدای /start</button>
+                        @if (! empty($startEmoji['custom_emoji_id']))
+                            <button type="button" class="btn btn-danger btn-sm emoji-clear" data-target="start">پاک‌کردن ایموجی /start</button>
+                        @endif
+                    @endif
+                    <span id="emoji-assignment-status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-danger btn-sm" id="emoji-assignment-cancel" hidden>لغو درخواست</button>
+                @endif
+            </div>
             @if ($section === 'packs')
                 {{-- IMPORTED PACKS TAB --}}
                 <div class="packs-section">
@@ -59,7 +74,7 @@
                                         <td>
                                             @php
                                                 $emojis = $packEmojis[$pack['set_name']] ?? [];
-                                                $last = $emojis ? max(array_column($emojis, 'imported_at')) : null;
+                                                $last = collect($emojis)->pluck('imported_at')->filter()->max();
                                             @endphp
                                             {{ $last ? \Carbon\Carbon::parse($last)->format('Y/m/d H:i') : '—' }}
                                         </td>
@@ -69,6 +84,9 @@
                                                     data-modal-open="pack-emojis-{{ $pack['set_name'] }}">
                                                 مشاهده ایموجی‌ها
                                             </button>
+                                            @if ($canManageEmojis)
+                                                <button type="button" class="btn btn-sm btn-secondary emoji-preview-pack" data-set="{{ $pack['set_name'] }}">ارسال پک به تلگرام</button>
+                                            @endif
                                             <form method="POST" action="{{ route('admin.emojis.delete-pack') }}" class="inline-form"
                                                   onsubmit="return confirm('کل پک حذف شود؟ ایموجی‌های ربات که از این پک استفاده می‌کنند دست‌نخورده می‌مانند.');">
                                                 @csrf
@@ -81,6 +99,13 @@
                             </tbody>
                         </table>
                     </div>
+                    @if ($canManageEmojis)
+                        <div class="form-group" style="margin-top:18px">
+                            <label>دریافت کامل پک از شناسه ایموجی تلگرام</label>
+                            <input type="text" id="emoji-import-telegram-ids" class="form-input" placeholder="شناسه‌ها را با ویرگول جدا کنید">
+                            <button type="button" class="btn btn-secondary" id="emoji-import-telegram">دریافت پک از تلگرام</button>
+                        </div>
+                    @endif
 
                     {{-- MODALS: one per pack for its emojis with favourite stars --}}
                     @foreach ($packs as $pack)
@@ -110,7 +135,7 @@
                                                             ★
                                                         </button>
                                                     </form>
-                                                    <form method="POST" action="{{ route('admin.emojis.delete') }}" class="inline-form"
+                                                    <form method="POST" action="{{ route('admin.emojis.destroy') }}" class="inline-form"
                                                           onsubmit="return confirm('این ایموجی از لیست انتخاب حذف شود؟');">
                                                         @csrf
                                                         <input type="hidden" name="emoji_key" value="{{ $emoji->custom_emoji_id }}">
@@ -184,7 +209,14 @@
                                             <td>{{ $emoji->custom_emoji_id ?: '—' }}</td>
                                             <td>{{ $emoji->description }}</td>
                                             <td>
-                                                <form method="POST" action="{{ route('admin.emojis.delete') }}" class="inline-form"
+                                                @if ($canManageEmojis)
+                                                    <button type="button" class="btn btn-sm btn-secondary emoji-assign" data-target="key:{{ $emoji->emoji_key }}">تنظیم از تلگرام</button>
+                                                @endif
+                                                @if ($canManageEmojis && $emoji->custom_emoji_id)
+                                                    <button type="button" class="btn btn-sm btn-secondary emoji-preview" data-id="{{ $emoji->custom_emoji_id }}" data-char="{{ $emoji->emoji_char }}" data-title="{{ $emoji->name }}">پیش‌نمایش</button>
+                                                    <button type="button" class="btn btn-sm btn-danger emoji-clear" data-target="key:{{ $emoji->emoji_key }}">پاک‌کردن پرمیوم</button>
+                                                @endif
+                                                <form method="POST" action="{{ route('admin.emojis.destroy') }}" class="inline-form"
                                                       onsubmit="return confirm('این ایموجی حذف شود؟');">
                                                     @csrf
                                                     <input type="hidden" name="emoji_key" value="{{ $emoji->emoji_key }}">
@@ -256,6 +288,91 @@
 @push('scripts')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+    const csrf = '{{ csrf_token() }}';
+    const status = document.getElementById('emoji-assignment-status');
+    const cancel = document.getElementById('emoji-assignment-cancel');
+    let pollTimer = null;
+    async function api(url, data = {}) {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf},
+            body: JSON.stringify(data),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || 'درخواست ناموفق بود.');
+        return result;
+    }
+    async function begin(target) {
+        try {
+            const result = await api('{{ route('admin.emojis.assignment.begin') }}', {target});
+            status.textContent = result.message || '';
+            if (!result.ok) return;
+            cancel.hidden = false;
+            clearInterval(pollTimer);
+            pollTimer = setInterval(async () => {
+                try {
+                    const current = await api('{{ route('admin.emojis.assignment.poll') }}', {token: result.token});
+                    if (current.ready) {
+                        clearInterval(pollTimer);
+                        status.textContent = 'ایموجی '+current.id+' دریافت و ذخیره شد.';
+                        cancel.hidden = true;
+                        setTimeout(() => location.reload(), 900);
+                    } else if (current.gone) {
+                        clearInterval(pollTimer);
+                        status.textContent = 'درخواست منقضی یا لغو شد.';
+                        cancel.hidden = true;
+                    }
+                } catch (_) {}
+            }, 1500);
+        } catch (error) { status.textContent = error.message; }
+    }
+    document.getElementById('emoji-start-assign')?.addEventListener('click', () => begin('start'));
+    document.querySelectorAll('.emoji-assign').forEach(button => button.addEventListener('click', () => begin(button.dataset.target)));
+    document.getElementById('emoji-inbox-wait')?.addEventListener('click', async () => {
+        try {
+            const result = await api('{{ route('admin.emojis.assignment.wait') }}');
+            status.textContent = result.message || '';
+            if (!result.ok) return;
+            cancel.hidden = false;
+            clearInterval(pollTimer);
+            pollTimer = setInterval(async () => {
+                try {
+                    const current = await api('{{ route('admin.emojis.assignment.poll') }}', {token: result.token});
+                    if (current.ready) {
+                        clearInterval(pollTimer);
+                        status.textContent = 'شناسه ایموجی: '+current.id+' (فال‌بک: '+current.char+')';
+                        cancel.hidden = true;
+                    } else if (current.gone) {
+                        clearInterval(pollTimer);
+                        status.textContent = 'درخواست منقضی یا لغو شد.';
+                        cancel.hidden = true;
+                    }
+                } catch (_) {}
+            }, 1500);
+        } catch (error) { status.textContent = error.message; }
+    });
+    cancel?.addEventListener('click', async () => {
+        try { const result = await api('{{ route('admin.emojis.assignment.cancel') }}'); status.textContent = result.message; cancel.hidden = true; clearInterval(pollTimer); }
+        catch (error) { status.textContent = error.message; }
+    });
+    document.querySelectorAll('.emoji-preview').forEach(button => button.addEventListener('click', async () => {
+        try { const result = await api('{{ route('admin.emojis.assignment.preview') }}', {custom_emoji_id: button.dataset.id, emoji_char: button.dataset.char, title: button.dataset.title}); status.textContent = result.message; }
+        catch (error) { status.textContent = error.message; }
+    }));
+    document.querySelectorAll('.emoji-clear').forEach(button => button.addEventListener('click', async () => {
+        if (!confirm('شناسه پرمیوم این کلید پاک شود؟')) return;
+        try { const result = await api('{{ route('admin.emojis.assignment.clear') }}', {target: button.dataset.target}); status.textContent = result.message; if (result.ok) location.reload(); }
+        catch (error) { status.textContent = error.message; }
+    }));
+    document.querySelectorAll('.emoji-preview-pack').forEach(button => button.addEventListener('click', async () => {
+        try { const result = await api('{{ route('admin.emojis.assignment.preview-pack') }}', {set_name: button.dataset.set}); status.textContent = result.message; }
+        catch (error) { status.textContent = error.message; }
+    }));
+    document.getElementById('emoji-import-telegram')?.addEventListener('click', async () => {
+        const ids = document.getElementById('emoji-import-telegram-ids').value.split(/[\s,;]+/).filter(Boolean);
+        try { const result = await api('{{ route('admin.emojis.import-telegram') }}', {custom_emoji_ids: ids}); status.textContent = result.ok ? 'پک‌ها با موفقیت دریافت شدند.' : (result.error || 'دریافت پک ناموفق بود.'); if (result.ok) location.reload(); }
+        catch (error) { status.textContent = error.message; }
+    });
     // Modal open/close
     document.querySelectorAll('[data-modal-open]').forEach(btn => {
         btn.addEventListener('click', () => {

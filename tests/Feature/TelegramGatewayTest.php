@@ -323,6 +323,36 @@ class TelegramGatewayTest extends TestCase
             && $request['callback_query_id'] === 'cb-1');
     }
 
+    public function test_unknown_private_text_installs_the_legacy_replacement_keyboard_once_and_shows_a_hint(): void
+    {
+        config(['connectix_bot.active' => true, 'connectix_bot.force_channel_join' => false]);
+        $this->fakeHttp();
+        $update = TelegramUpdate::fromArray([
+            'update_id' => 4,
+            'message' => [
+                'message_id' => 10,
+                'from' => ['id' => 555, 'is_bot' => false, 'first_name' => 'Ali'],
+                'chat' => ['id' => 555, 'type' => 'private', 'first_name' => 'Ali', 'username' => 'ali'],
+                'text' => 'Old keyboard button',
+            ],
+        ]);
+
+        $this->gateway()->handle($update);
+        $this->gateway()->handle(TelegramUpdate::fromArray(array_replace_recursive($update->toArray(), ['update_id' => 5])));
+
+        $this->assertDatabaseHas('reply_kb_state', ['chat_id' => '555']);
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage')
+            && is_array($request->data()['reply_markup'] ?? null)
+            && isset($request->data()['reply_markup']['keyboard'][0][0]['text'])
+            && $request->data()['reply_markup']['keyboard'][0][0]['text'] === 'شروع مجدد');
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'sendMessage')
+            && str_contains((string) $request['text'], 'دستور یا دکمه انتخاب‌شده معتبر نیست'));
+        $keyboardMessages = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), 'sendMessage')
+            && is_array($pair[0]->data()['reply_markup'] ?? null)
+            && isset($pair[0]->data()['reply_markup']['keyboard']));
+        $this->assertCount(1, $keyboardMessages);
+    }
+
     public function test_a_throwing_handler_is_contained_and_the_user_is_told(): void
     {
         config(['connectix_bot.active' => true, 'connectix_bot.force_channel_join' => false]);

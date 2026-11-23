@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin;
 
+use App\Enums\AdminRole;
 use App\Http\Controllers\Controller;
 use App\Services\Bot\BotButtonService;
+use App\Services\Panel\AdminPermissionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -39,6 +41,9 @@ class AdminBotButtonController extends Controller
             'buttons' => $this->buttons->getAllButtons($screen),
             'defaultColor' => $this->buttons->defaultColor(),
             'savedKey' => (string) $request->query('saved', ''),
+            'canAssignPremiumEmoji' => (bool) $request->user('admin')?->is_primary
+                && $request->user('admin')?->role === AdminRole::Admin
+                && AdminPermissionService::can($request->user('admin'), 'buttons'),
         ]);
     }
 

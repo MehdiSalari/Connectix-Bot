@@ -221,11 +221,46 @@ class EmojiService
     }
 
     /**
-     * Simple pass-through for rendering text with emoji keys.
-     * Fork's EmojiService had more; we just return text unchanged for now.
+     * Render plain admin text with custom-emoji placeholders. Everything
+     * except the generated tg-emoji tag is escaped for Telegram HTML.
      */
     public static function renderText(string $text): string
     {
-        return $text;
+        if ($text === '') {
+            return '';
+        }
+
+        $escaped = htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+        return preg_replace_callback(
+            '/\{emoji:(\d{1,32}):([^}]*)\}/u',
+            static function (array $match): string {
+                $fallback = $match[2] !== '' ? $match[2] : '⭐';
+
+                return '<tg-emoji emoji-id="'.$match[1].'">'.$fallback.'</tg-emoji>';
+            },
+            $escaped,
+        ) ?? $escaped;
+    }
+
+    /**
+     * Convert placeholders in content that is already Telegram HTML. Existing
+     * tags and escaped user values are preserved exactly like v8 GlassButtons.
+     */
+    public static function renderHtml(string $text): string
+    {
+        if ($text === '' || ! str_contains($text, '{emoji:')) {
+            return $text;
+        }
+
+        return preg_replace_callback(
+            '/\{emoji:(\d{1,32}):([^}<>]{0,16})\}/u',
+            static function (array $match): string {
+                $fallback = $match[2] !== '' ? $match[2] : '⭐';
+
+                return '<tg-emoji emoji-id="'.$match[1].'">'.$fallback.'</tg-emoji>';
+            },
+            $text,
+        ) ?? $text;
     }
 }

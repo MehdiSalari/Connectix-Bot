@@ -34,10 +34,10 @@
             <input type="number" min="0" max="3650" name="expire_days" value="{{ $settings['expire_days'] }}" class="mt-1 block w-full md:w-64 rounded-xl border border-gray-300 px-3 py-2">
         </label>
         <label class="block text-sm">متن معرفی
-            <textarea name="intro_text" rows="2" maxlength="600" class="mt-1 block w-full rounded-xl border border-gray-300 p-3">{{ $settings['intro_text'] }}</textarea>
+            <textarea name="intro_text" data-premium-emoji="text" rows="2" maxlength="600" class="mt-1 block w-full rounded-xl border border-gray-300 p-3">{{ $settings['intro_text'] }}</textarea>
         </label>
         <label class="block text-sm">قالب پیام اشتراک‌گذاری (متغیرها: {code}، {link}، {plan}، {expires}، {message})
-            <textarea name="share_text" rows="3" maxlength="1200" class="mt-1 block w-full rounded-xl border border-gray-300 p-3">{{ $settings['share_text'] }}</textarea>
+            <textarea name="share_text" data-premium-emoji="text" rows="3" maxlength="1200" class="mt-1 block w-full rounded-xl border border-gray-300 p-3">{{ $settings['share_text'] }}</textarea>
         </label>
         <div>
             <div class="text-sm font-bold mb-2">پلن‌های مستثنا از فروش عمومی هدیه</div>

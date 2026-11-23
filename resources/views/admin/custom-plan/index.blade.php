@@ -99,19 +99,19 @@
 
             <div class="field">
                 <label for="text_ask_gb">پیام درخواست حجم دلخواه (اختیاری)</label>
-                <textarea id="text_ask_gb" name="text_ask_gb" rows="2"
+                <textarea id="text_ask_gb" name="text_ask_gb" data-premium-emoji="text" data-premium-save="cplan:text_ask_gb" rows="2"
                     placeholder="📐 لطفاً حجم دلخواه خود را به گیگابایت وارد کنید.">{{ old('text_ask_gb', $settings['text_ask_gb']) }}</textarea>
             </div>
 
             <div class="field">
                 <label for="text_ask_days">پیام درخواست انتخاب مدت زمان (اختیاری)</label>
-                <textarea id="text_ask_days" name="text_ask_days" rows="2"
+                <textarea id="text_ask_days" name="text_ask_days" data-premium-emoji="text" data-premium-save="cplan:text_ask_days" rows="2"
                     placeholder="⏳ حالا مدت زمان دلخواه را انتخاب کنید 👇🏻">{{ old('text_ask_days', $settings['text_ask_days']) }}</textarea>
             </div>
 
             <div class="field">
                 <label for="text_summary_title">عنوان خلاصه سفارش (قبل از تایید پرداخت)</label>
-                <textarea id="text_summary_title" name="text_summary_title" rows="1"
+                <textarea id="text_summary_title" name="text_summary_title" data-premium-emoji="text" data-premium-save="cplan:text_summary_title" rows="1"
                     placeholder="📋 خلاصه سفارش شما:">{{ old('text_summary_title', $settings['text_summary_title']) }}</textarea>
             </div>
 

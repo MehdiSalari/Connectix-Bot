@@ -68,6 +68,12 @@
                                               title="کلیک برای تغییر وضعیت">
                                             {{ $btn->is_active ? '●' : '○' }}
                                         </span>
+                                        @if ($canAssignPremiumEmoji)
+                                            <button type="button" class="btn btn-sm btn-secondary emoji-assign-button" data-target="button:{{ $btn->button_key }}" title="تنظیم ایموجی پرمیوم از تلگرام">🎨</button>
+                                            @if ($btn->custom_emoji_id)
+                                                <button type="button" class="btn btn-sm btn-danger emoji-clear-button" data-target="button:{{ $btn->button_key }}" title="پاک‌کردن ایموجی پرمیوم">×</button>
+                                            @endif
+                                        @endif
                                     </td>
                                 </tr>
                             @endforeach
@@ -144,6 +150,12 @@
                                         </form>
                                     </td>
                                     <td>
+                                        @if ($canAssignPremiumEmoji)
+                                            <button type="button" class="btn btn-sm btn-secondary emoji-assign-button" data-target="button:{{ $btn->button_key }}">تنظیم از تلگرام</button>
+                                            @if ($btn->custom_emoji_id)
+                                                <button type="button" class="btn btn-sm btn-danger emoji-clear-button" data-target="button:{{ $btn->button_key }}">پاک‌کردن پرمیوم</button>
+                                            @endif
+                                        @endif
                                         <form method="POST" action="{{ route('admin.buttons.update') }}" class="inline-form">
                                             @csrf
                                             <input type="hidden" name="button_key" value="{{ $btn->button_key }}">
@@ -234,6 +246,38 @@
 
 {{-- Inline script for the drag-and-drop board (main_menu only). --}}
 @push('scripts')
+    <script>
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.emoji-assign-button').forEach(button => {
+            button.addEventListener('click', async () => {
+                try {
+                    const response = await fetch('{{ route('admin.emojis.assignment.begin') }}', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': '{{ csrf_token() }}'},
+                        body: JSON.stringify({target: button.dataset.target}),
+                    });
+                    const result = await response.json();
+                    alert(result.message || (result.ok ? 'درخواست ارسال شد.' : 'درخواست ناموفق بود.'));
+                } catch (_) { alert('ارتباط با پنل ناموفق بود.'); }
+            });
+        });
+        document.querySelectorAll('.emoji-clear-button').forEach(button => {
+            button.addEventListener('click', async () => {
+                if (!confirm('شناسه ایموجی پرمیوم این دکمه پاک شود؟')) return;
+                try {
+                    const response = await fetch('{{ route('admin.emojis.assignment.clear') }}', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': '{{ csrf_token() }}'},
+                        body: JSON.stringify({target: button.dataset.target}),
+                    });
+                    const result = await response.json();
+                    alert(result.message || (result.ok ? 'پاک شد.' : 'درخواست ناموفق بود.'));
+                    if (result.ok) location.reload();
+                } catch (_) { alert('ارتباط با پنل ناموفق بود.'); }
+            });
+        });
+    });
+    </script>
     @if ($screen === 'main_menu')
     <script>
     document.addEventListener('DOMContentLoaded', function () {

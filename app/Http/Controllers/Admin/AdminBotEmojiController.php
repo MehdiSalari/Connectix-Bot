@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin;
 
+use App\Enums\AdminRole;
 use App\Http\Controllers\Controller;
+use App\Services\Bot\EmojiAssignmentService;
 use App\Services\Bot\EmojiService;
+use App\Services\Features\StartEmojiAdminService;
+use App\Services\Panel\AdminPermissionService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -21,6 +26,7 @@ class AdminBotEmojiController extends Controller
 {
     public function __construct(
         private readonly EmojiService $emojis,
+        private readonly EmojiAssignmentService $assignments,
     ) {}
 
     public function index(Request $request): View
@@ -39,6 +45,12 @@ class AdminBotEmojiController extends Controller
                     $pack['set_name'] => $this->emojis->packEmojis($pack['set_name']),
                 ])
                 ->all(),
+            'canAssignStart' => (bool) $request->user('admin')?->is_primary
+                && AdminPermissionService::can($request->user('admin'), 'features'),
+            'canManageEmojis' => (bool) $request->user('admin')?->is_primary
+                && $request->user('admin')?->role === AdminRole::Admin
+                && AdminPermissionService::can($request->user('admin'), 'emojis'),
+            'startEmoji' => StartEmojiAdminService::get(),
         ]);
     }
 
@@ -133,5 +145,135 @@ class AdminBotEmojiController extends Controller
         $deleted = $this->emojis->deletePack($validated['set_name']);
 
         return back()->with($deleted ? 'success' : 'error', $deleted ? 'پک از لیست انتخاب حذف شد.' : 'پک پیدا نشد.');
+    }
+
+    public function assignmentStatus(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+
+        return response()->json(['pending' => $this->assignments->pending()]);
+    }
+
+    public function assignmentBegin(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        $data = $request->validate(['target' => ['required', 'string', 'max:80']]);
+        $permission = match (true) {
+            $data['target'] === 'start' => 'features',
+            str_starts_with($data['target'], 'key:') => 'emojis',
+            str_starts_with($data['target'], 'button:') => 'buttons',
+            default => null,
+        };
+        abort_if($permission === null || ! AdminPermissionService::can($request->user('admin'), $permission), 403);
+
+        try {
+            return response()->json($this->assignments->begin($data['target']));
+        } catch (\Throwable) {
+            return response()->json(['ok' => false, 'message' => 'ارسال درخواست به تلگرام ناموفق بود. چت ادمین و تنظیمات ربات را بررسی کنید.'], 502);
+        }
+    }
+
+    public function assignmentWait(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        $data = $request->validate([
+            'mode' => ['nullable', 'in:emoji,text'],
+            'save' => ['required_if:mode,text', 'nullable', 'string', 'max:80'],
+        ]);
+        if (($data['mode'] ?? 'emoji') === 'text') {
+            $save = (string) $data['save'];
+            $permission = match (true) {
+                str_starts_with($save, 'msg:') => 'features',
+                str_starts_with($save, 'crypto:') => 'crypto',
+                str_starts_with($save, 'cplan:') => 'custom_plan',
+                in_array($save, ['pcfg:text', 'wcredit:message'], true) => 'features',
+                $save === 'winback:message_text' => 'winback',
+                in_array($save, ['none', 'htmlnone'], true) => 'dashboard',
+                default => null,
+            };
+            abort_if($permission === null || ! AdminPermissionService::can($request->user('admin'), $permission), 403);
+        }
+        try {
+            return response()->json(($data['mode'] ?? 'emoji') === 'text'
+                ? $this->assignments->beginText((string) $data['save'])
+                : $this->assignments->beginInbox());
+        } catch (\Throwable) {
+            return response()->json(['ok' => false, 'message' => 'ارسال درخواست به تلگرام ناموفق بود. چت ادمین و تنظیمات ربات را بررسی کنید.'], 502);
+        }
+    }
+
+    public function assignmentCancel(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+
+        return response()->json($this->assignments->cancel());
+    }
+
+    public function assignmentPoll(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        $data = $request->validate(['token' => ['required', 'regex:/^[A-Za-z0-9]{32}$/']]);
+
+        return response()->json($this->assignments->poll($data['token']));
+    }
+
+    public function assignmentPreview(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        $data = $request->validate(['custom_emoji_id' => ['required', 'regex:/^\d{1,100}$/'], 'emoji_char' => ['nullable', 'string', 'max:32'], 'title' => ['nullable', 'string', 'max:190']]);
+
+        try {
+            return response()->json($this->assignments->preview($data['custom_emoji_id'], (string) ($data['emoji_char'] ?? '⭐'), (string) ($data['title'] ?? '')));
+        } catch (\Throwable) {
+            return response()->json(['ok' => false, 'message' => 'پیش‌نمایش تلگرام ناموفق بود؛ مالک ربات باید Premium یا username واجد شرایط داشته باشد.'], 502);
+        }
+    }
+
+    public function assignmentPreviewPack(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        abort_unless(AdminPermissionService::can($request->user('admin'), 'emojis'), 403);
+        $data = $request->validate(['set_name' => ['required', 'string', 'max:190']]);
+
+        try {
+            return response()->json($this->assignments->previewPack($data['set_name']));
+        } catch (\Throwable) {
+            return response()->json(['ok' => false, 'message' => 'ارسال پیش‌نمایش پک به تلگرام ناموفق بود؛ دسترسی ربات و Premium مالک را بررسی کنید.'], 502);
+        }
+    }
+
+    public function assignmentClear(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        $data = $request->validate([
+            'target' => ['nullable', 'string', 'max:80'],
+            'emoji_key' => ['nullable', 'string', 'max:64', 'required_without:target'],
+        ]);
+        $target = (string) ($data['target'] ?? ('key:'.$data['emoji_key']));
+        $permission = match (true) {
+            $target === 'start' => 'features',
+            str_starts_with($target, 'key:') => 'emojis',
+            str_starts_with($target, 'button:') => 'buttons',
+            $target === 'inbox' => 'dashboard',
+            default => null,
+        };
+        abort_if($permission === null || ! AdminPermissionService::can($request->user('admin'), $permission), 403);
+        $ok = $this->assignments->clearTarget($target);
+
+        return response()->json(['ok' => $ok, 'message' => $ok ? 'شناسه پرمیوم پاک شد.' : 'مقصد ایموجی پیدا نشد.']);
+    }
+
+    public function importFromTelegram(Request $request): JsonResponse
+    {
+        $this->requirePrimaryAdmin($request);
+        abort_unless(AdminPermissionService::can($request->user('admin'), 'emojis'), 403);
+        $data = $request->validate(['custom_emoji_ids' => ['required', 'array', 'min:1', 'max:200'], 'custom_emoji_ids.*' => ['required', 'regex:/^\d{1,100}$/']]);
+
+        return response()->json($this->assignments->importPacksFromEmojiIds($data['custom_emoji_ids']));
+    }
+
+    private function requirePrimaryAdmin(Request $request): void
+    {
+        abort_unless((bool) $request->user('admin')?->is_primary, 403);
     }
 }

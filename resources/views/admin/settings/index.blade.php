@@ -65,19 +65,19 @@
             <h2>متن‌ها</h2>
             <div>
                 <label>پیام خوش‌آمدگویی</label>
-                <textarea name="welcome_message">{{ old('welcome_message', $effective['messages']['welcome_text'] ?? '') }}</textarea>
+                <textarea name="welcome_message" data-premium-emoji="text" data-premium-save="msg:welcome_text">{{ old('welcome_message', $effective['messages']['welcome_text'] ?? '') }}</textarea>
             </div>
             <div>
                 <label>پیام پشتیبانی</label>
-                <textarea name="support_message">{{ old('support_message', $effective['messages']['contact_support'] ?? '') }}</textarea>
+                <textarea name="support_message" data-premium-emoji="text" data-premium-save="msg:contact_support">{{ old('support_message', $effective['messages']['contact_support'] ?? '') }}</textarea>
             </div>
             <div>
                 <label>سوالات متداول</label>
-                <textarea name="faq_message">{{ old('faq_message', $effective['messages']['questions_and_answers'] ?? '') }}</textarea>
+                <textarea name="faq_message" data-premium-emoji="text" data-premium-save="msg:questions_and_answers">{{ old('faq_message', $effective['messages']['questions_and_answers'] ?? '') }}</textarea>
             </div>
             <div>
                 <label>پیام ایجاد اکانت تست</label>
-                <textarea name="free_trial_message">{{ old('free_trial_message', $effective['messages']['free_test_account_created'] ?? '') }}</textarea>
+                <textarea name="free_trial_message" data-premium-emoji="text" data-premium-save="msg:free_test_account_created">{{ old('free_trial_message', $effective['messages']['free_test_account_created'] ?? '') }}</textarea>
             </div>
         </div>
 

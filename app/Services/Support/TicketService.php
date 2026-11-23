@@ -34,10 +34,10 @@ use Throwable;
  *  - every message write also touches `tickets.updated_at`, the column the
  *    fork's lists ordered by.
  *
- * What the rewrite deliberately drops: the Telegram side of the service —
- * the sendMessage notifications, the inline keyboards and the star-rating
- * request (the fork's `rating` column does not exist in this schema). The
- * panel thread is the only reader here; the webhook is the bot's voice.
+ * Telegram notifications, keyboards and attachment relay are handled by the
+ * same service so bot and panel replies share one persisted thread. The
+ * star-rating request remains absent because the fork's `rating` column does
+ * not exist in this schema.
  */
 class TicketService
 {
@@ -65,6 +65,7 @@ class TicketService
     public function __construct(
         private ?TelegramService $telegram = null,
         private ?UserStateService $state = null,
+        private ?TicketAttachmentService $attachments = null,
     ) {}
 
     /** Lazily resolved so `new TicketService` (the panel path) stays valid. */
@@ -77,6 +78,11 @@ class TicketService
     private function tg(): TelegramService
     {
         return $this->telegram ??= app(TelegramService::class);
+    }
+
+    private function attachmentService(): TicketAttachmentService
+    {
+        return $this->attachments ??= app(TicketAttachmentService::class);
     }
 
     /**
@@ -94,8 +100,9 @@ class TicketService
         ?int $userId = null,
         ?string $firstMessage = null,
         ?string $senderName = null,
+        ?array $attachment = null,
     ): Ticket {
-        return DB::transaction(function () use ($chatId, $subject, $department, $priority, $userId, $firstMessage, $senderName): Ticket {
+        return DB::transaction(function () use ($chatId, $subject, $department, $priority, $userId, $firstMessage, $senderName, $attachment): Ticket {
             $ticket = Ticket::query()->create([
                 'ticket_number' => $this->nextTicketNumber(),
                 'user_id' => $userId,
@@ -108,8 +115,8 @@ class TicketService
                 'updated_at' => now(),
             ]);
 
-            if ($firstMessage !== null && $firstMessage !== '') {
-                $this->storeMessage($ticket, 'USER', $chatId, $senderName, $firstMessage, false);
+            if (($firstMessage !== null && $firstMessage !== '') || $attachment !== null) {
+                $this->storeMessage($ticket, 'USER', $chatId, $senderName, $firstMessage ?? '', false, $attachment !== null ? json_encode($attachment, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null);
             }
 
             return $ticket;
@@ -131,14 +138,14 @@ class TicketService
         string $senderType,
         string $senderName,
         string $message,
-        ?string $attachment = null,
+        ?array $attachment = null,
     ): TicketMessage {
         if ($senderType === 'USER' && ! $ticket->isOpen() && $ticket->status !== 'ANSWERED') {
             throw new RuntimeException('تیکت بسته شده و امکان ارسال پیام وجود ندارد.');
         }
 
         return DB::transaction(function () use ($ticket, $senderType, $senderName, $message, $attachment): TicketMessage {
-            $stored = $this->storeMessage($ticket, $senderType, null, $senderName, $message, true, $attachment);
+            $stored = $this->storeMessage($ticket, $senderType, null, $senderName, $message, true, $attachment !== null ? json_encode($attachment, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null);
 
             $ticket->forceFill([
                 'status' => $senderType === 'ADMIN' ? 'ANSWERED' : 'OPEN',
@@ -367,21 +374,29 @@ class TicketService
      *
      * @return array{text: string, reply_markup: string}
      */
-    public function submitTicket(User $user, string $text): array
+    public function submitTicket(User $user, string $text, ?array $attachment = null): array
     {
         $this->states()->clear($user);
 
-        $ticket = $this->create(
-            (string) $user->chat_id,
-            'پیام از ربات تلگرام',
-            'پشتیبانی عمومی',
-            'MEDIUM',
-            $user->id,
-            $text !== '' ? $text : 'بدون متن',
-            $this->senderName($user),
-        );
+        try {
+            $ticket = $this->create(
+                (string) $user->chat_id,
+                'پیام از ربات تلگرام',
+                'پشتیبانی عمومی',
+                'MEDIUM',
+                $user->id,
+                $text !== '' ? $text : ($attachment === null ? 'بدون متن' : ''),
+                $this->senderName($user),
+                $attachment,
+            );
+        } catch (Throwable $exception) {
+            if ($attachment !== null) {
+                $this->attachmentService()->delete(json_encode($attachment));
+            }
+            throw $exception;
+        }
 
-        $this->notifyAdminsNewTicket($ticket, $text);
+        $this->notifyAdminsNewTicket($ticket, $text, $attachment);
 
         $safeTid = self::e((string) $ticket->id);
 
@@ -532,7 +547,7 @@ class TicketService
      *
      * @return array{text: string, reply_markup: string|null}
      */
-    public function appendUserMessage(User $user, string $text): array
+    public function appendUserMessage(User $user, string $text, ?array $attachment = null): array
     {
         // Read the armed step before dropping it — the ticket id lives there.
         $ticket = Ticket::query()->find((int) $this->stateValue($user, 'ticket_id'));
@@ -541,17 +556,22 @@ class TicketService
 
         $sent = false;
 
-        if ($ticket !== null && $text !== '') {
+        if ($ticket !== null && ($text !== '' || $attachment !== null)) {
             try {
-                $this->reply($ticket, 'USER', $this->senderName($user), $text);
+                $this->reply($ticket, 'USER', $this->senderName($user), $text, $attachment);
                 $sent = true;
             } catch (Throwable) {
                 $sent = false;
+                if ($attachment !== null) {
+                    $this->attachmentService()->delete(json_encode($attachment));
+                }
             }
+        } elseif ($attachment !== null) {
+            $this->attachmentService()->delete(json_encode($attachment));
         }
 
         if ($sent && $ticket !== null) {
-            $this->notifyAdminsUserReply($ticket, $text, $this->senderName($user));
+            $this->notifyAdminsUserReply($ticket, $text, $this->senderName($user), $attachment);
 
             return [
                 'text' => '✅ پیام شما برای پشتیبانی ارسال شد.',
@@ -658,7 +678,7 @@ class TicketService
      *
      * @return array{text: string, reply_markup: string|null}
      */
-    public function addAdminMessage(User $user, string $text, bool $isAdmin): array
+    public function addAdminMessage(User $user, string $text, bool $isAdmin, ?array $attachment = null): array
     {
         // Read the armed step before dropping it — the ticket id lives there.
         $ticket = Ticket::query()->find((int) $this->stateValue($user, 'ticket_id'));
@@ -666,22 +686,31 @@ class TicketService
         $this->states()->clear($user);
 
         if (! $isAdmin) {
+            if ($attachment !== null) {
+                $this->attachmentService()->delete(json_encode($attachment));
+            }
+
             return ['text' => '⛔ دسترسی غیرمجاز.', 'reply_markup' => null];
         }
 
         $sent = false;
 
-        if ($ticket !== null && $text !== '') {
+        if ($ticket !== null && ($text !== '' || $attachment !== null)) {
             try {
-                $this->reply($ticket, 'ADMIN', $this->senderName($user, 'پشتیبانی'), $text);
+                $this->reply($ticket, 'ADMIN', $this->senderName($user, 'پشتیبانی'), $text, $attachment);
                 $sent = true;
             } catch (Throwable) {
                 $sent = false;
+                if ($attachment !== null) {
+                    $this->attachmentService()->delete(json_encode($attachment));
+                }
             }
+        } elseif ($attachment !== null) {
+            $this->attachmentService()->delete(json_encode($attachment));
         }
 
         if ($sent && $ticket !== null) {
-            $this->notifyOwnerAdminReply($ticket, $text);
+            $this->notifyOwnerAdminReply($ticket, $text, $attachment);
 
             foreach ($this->adminIds() as $adminId) {
                 $this->quietSend(
@@ -865,6 +894,16 @@ class TicketService
 
             $body = mb_substr((string) $message->message, 0, 700);
 
+            $attachment = $this->attachmentService()->descriptor($message->attachment);
+            if ($attachment !== null) {
+                $label = match ($attachment['type']) {
+                    'photo' => 'تصویر',
+                    'voice' => 'پیام صوتی',
+                    default => 'سند',
+                };
+                $body .= ($body !== '' ? "\n" : '').'📎 '.$label.': '.$attachment['name'];
+            }
+
             if (mb_strlen((string) $message->message) > 700) {
                 $body .= '...';
             }
@@ -896,7 +935,7 @@ class TicketService
     }
 
     /** Tell every administrator chat id about a new ticket (fork's notification). */
-    private function notifyAdminsNewTicket(Ticket $ticket, string $message): void
+    private function notifyAdminsNewTicket(Ticket $ticket, string $message, ?array $attachment = null): void
     {
         $text = "🎫 <b>تیکت جدید دریافت شد!</b>\n\n"
             .'🔢 شماره تیکت: <code>'.self::e($ticket->ticket_number)."</code>\n"
@@ -907,6 +946,9 @@ class TicketService
             .'📅 '.$this->timeText(now());
 
         foreach ($this->adminIds() as $adminId) {
+            if ($attachment !== null) {
+                $this->quietRelayAttachment($adminId, $attachment, 'پیوست تیکت '.$ticket->ticket_number);
+            }
             $this->quietSend($adminId, $text, [
                 'reply_markup' => $this->keyboard([
                     [['text' => '✍️ پاسخ به تیکت', 'callback_data' => 'reply_'.$ticket->id]],
@@ -932,7 +974,7 @@ class TicketService
      * Tell the administrators a customer replied (fork's addMessage admin
      * branch): the thread, the message, and the three action buttons.
      */
-    private function notifyAdminsUserReply(Ticket $ticket, string $message, string $senderName): void
+    private function notifyAdminsUserReply(Ticket $ticket, string $message, string $senderName, ?array $attachment = null): void
     {
         $text = '📩 <b>پاسخ جدید کاربر در تیکت '.self::e($ticket->ticket_number)."</b>\n\n"
             .'👤 کاربر: <b>'.self::e($senderName)."</b>\n"
@@ -940,6 +982,9 @@ class TicketService
             .'💬 پیام کاربر:'.self::e($message);
 
         foreach ($this->adminIds() as $adminId) {
+            if ($attachment !== null) {
+                $this->quietRelayAttachment($adminId, $attachment, 'پیوست پیام تیکت '.$ticket->ticket_number);
+            }
             $this->quietSend($adminId, $text, [
                 'reply_markup' => $this->keyboard([
                     [['text' => '✍️ پاسخ', 'callback_data' => 'reply_'.$ticket->id]],
@@ -956,19 +1001,35 @@ class TicketService
      * Tell the customer the staff answered (fork's addMessage user branch):
      * the reply and close buttons ride on the notification.
      */
-    private function notifyOwnerAdminReply(Ticket $ticket, string $message): void
+    public function notifyOwnerAdminReply(Ticket $ticket, string $message, ?array $attachment = null): void
     {
         $text = '🔔 <b>پاسخ جدید به تیکت '.self::e($ticket->ticket_number)."</b>\n\n"
             .'📌 موضوع: '.self::e($ticket->subject)."\n"
             .'👨💼 پاسخ پشتیبان:'.self::e($message)."\n\n"
             .'برای پاسخ مجدد روی دکمه زیر کلیک کنید 👇';
 
+        if ($attachment !== null) {
+            $this->quietRelayAttachment((string) $ticket->chat_id, $attachment, 'پیوست پاسخ تیکت '.$ticket->ticket_number);
+        }
         $this->quietSend((string) $ticket->chat_id, $text, [
             'reply_markup' => $this->keyboard([
                 [['text' => '✍️ ارسال پاسخ به این تیکت', 'callback_data' => 'user_'.$ticket->id]],
                 [['text' => '🔒 بستن تیکت', 'callback_data' => 'uclose_'.$ticket->id]],
             ]),
         ]);
+    }
+
+    private function quietRelayAttachment(int|string $chatId, array $attachment, string $caption): void
+    {
+        try {
+            $this->attachmentService()->relay($chatId, $attachment, $caption);
+        } catch (Throwable $exception) {
+            Log::warning('A ticket attachment could not be relayed.', [
+                'chat_id' => (string) $chatId,
+                'type' => (string) ($attachment['type'] ?? 'unknown'),
+                'exception' => class_basename($exception),
+            ]);
+        }
     }
 
     /** The administrator chat ids from local config and admin overrides. */

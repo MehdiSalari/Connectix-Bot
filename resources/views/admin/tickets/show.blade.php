@@ -25,6 +25,9 @@
                     — {{ $message->created_at?->format('Y-m-d H:i') }}
                 </p>
                 <p style="white-space:pre-wrap">{{ $message->message }}</p>
+                @if (!empty($messageAttachments[$message->id]))
+                    <p class="small"><a href="{{ $messageAttachments[$message->id]['url'] }}" rel="nofollow">📎 دریافت پیوست: {{ $messageAttachments[$message->id]['name'] }}</a></p>
+                @endif
             </div>
         @empty
             <p class="muted">پیامی در این تیکت ثبت نشده است.</p>
@@ -38,12 +41,16 @@
         <div class="card">
             <p class="card-title">پاسخ و وضعیت</p>
 
-            <form method="post" action="{{ route('admin.tickets.reply', $ticket) }}" class="form-stack">
+            <form method="post" enctype="multipart/form-data" action="{{ route('admin.tickets.reply', $ticket) }}" class="form-stack">
                 @csrf
                 <div>
                     <label for="ticket-reply">متن پاسخ به کاربر</label>
-                    <textarea id="ticket-reply" name="message" rows="4" required
+                    <textarea id="ticket-reply" name="message" rows="4"
                               placeholder="متن پاسخ خود را به کاربر بنویسید..."></textarea>
+                </div>
+                <div>
+                    <label for="ticket-attachment">پیوست پاسخ (تصویر، ویس یا سند؛ حداکثر ۱۰ مگابایت)</label>
+                    <input id="ticket-attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp,audio/ogg,audio/mpeg,audio/mp4,application/pdf,text/plain,text/csv,.rtf">
                 </div>
                 <div><button type="submit">ارسال پاسخ</button></div>
             </form>

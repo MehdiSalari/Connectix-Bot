@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Telegram;
 
 use App\Exceptions\TelegramApiException;
+use App\Services\Bot\EmojiService;
 use App\Support\LogRedaction;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -74,7 +75,7 @@ class TelegramService
     {
         return $this->call('sendMessage', array_merge([
             'chat_id' => $chatId,
-            'text' => $text,
+            'text' => EmojiService::renderHtml($text),
         ], $params));
     }
 
@@ -91,6 +92,10 @@ class TelegramService
      */
     public function sendPhoto(int|string $chatId, string $fileId, array $params = []): array
     {
+        if (isset($params['caption']) && is_string($params['caption'])) {
+            $params['caption'] = EmojiService::renderHtml($params['caption']);
+        }
+
         return $this->call('sendPhoto', array_merge([
             'chat_id' => $chatId,
             'photo' => $fileId,
@@ -137,6 +142,7 @@ class TelegramService
         string $fileParam,
         string $filePath,
         array $params = [],
+        ?string $filename = null,
     ): array {
         $token = config('connectix_bot.telegram.token');
 
@@ -151,12 +157,21 @@ class TelegramService
         }
 
         try {
+            $form = array_merge([
+                'chat_id' => $chatId,
+            ], $params);
+            if ($method === 'sendPhoto' && isset($form['caption']) && is_string($form['caption'])) {
+                $form['caption'] = EmojiService::renderHtml($form['caption']);
+            }
+            foreach ($form as $key => $value) {
+                if (is_array($value)) {
+                    $form[$key] = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                }
+            }
             $response = Http::connectTimeout(self::CONNECT_TIMEOUT)
                 ->timeout(self::TIMEOUT)
-                ->attach($fileParam, $file, basename($filePath))
-                ->post($this->baseUrl($token).'/'.$method, array_merge([
-                    'chat_id' => $chatId,
-                ], $params));
+                ->attach($fileParam, $file, $this->safeUploadFilename($filename ?? basename($filePath)))
+                ->post($this->baseUrl($token).'/'.$method, $form);
         } catch (ConnectionException $e) {
             // The bot token is the first path segment of the request URL, and
             // Guzzle appends that URL to its error message - without this mask
@@ -178,6 +193,15 @@ class TelegramService
         return $this->decode($method, $response);
     }
 
+    /** Keep user supplied multipart filenames free of path and header controls. */
+    private function safeUploadFilename(string $filename): string
+    {
+        $filename = basename(str_replace('\\', '/', $filename));
+        $filename = preg_replace('/[^\pL\pN._ -]+/u', '_', $filename) ?: 'attachment';
+
+        return trim(mb_substr($filename, 0, 120), '. ') ?: 'attachment';
+    }
+
     /**
      * Edit the text of an existing message.
      *
@@ -190,7 +214,7 @@ class TelegramService
         return $this->call('editMessageText', array_merge([
             'chat_id' => $chatId,
             'message_id' => $messageId,
-            'text' => $text,
+            'text' => EmojiService::renderHtml($text),
         ], $params));
     }
 
@@ -206,7 +230,7 @@ class TelegramService
         return $this->call('editMessageCaption', array_merge([
             'chat_id' => $chatId,
             'message_id' => $messageId,
-            'caption' => $caption,
+            'caption' => EmojiService::renderHtml($caption),
         ], $params));
     }
 

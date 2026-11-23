@@ -11,6 +11,7 @@ use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeGiftService;
 use App\Services\Gateways\OnlineGatewayService;
 use App\Services\Telegram\KeyboardFactory;
+use App\Services\Telegram\LegacyKeyboardService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
@@ -37,6 +38,7 @@ class StartHandler implements UpdateHandler
         private readonly UserStateService $state,
         private readonly OnlineGatewayService $gateways,
         private readonly GiftService $gifts,
+        private readonly LegacyKeyboardService $legacyKeyboard,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -48,6 +50,7 @@ class StartHandler implements UpdateHandler
         $text = trim((string) $update->text());
 
         return $text === '/start'
+            || LegacyKeyboardService::isRestart($text)
             || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gwpaid-[a-f0-9]{32}$/i', $text) === 1
             || preg_match('/^\/start(?:@[A-Za-z0-9_]+)?\s+gift-[A-Z0-9-]{8,24}$/i', $text) === 1;
     }
@@ -64,6 +67,7 @@ class StartHandler implements UpdateHandler
                 'parse_mode' => 'HTML',
                 'reply_markup' => $screen['reply_markup'],
             ]);
+            $this->legacyKeyboard->install($chatId);
 
             return;
         }
@@ -76,6 +80,7 @@ class StartHandler implements UpdateHandler
 
             if ($order === null || (string) $order->chat_id !== $chatId) {
                 $this->telegram->sendMessage($chatId, '⛔ لینک بازگشت پرداخت معتبر نیست یا متعلق به شما نیست.');
+                $this->legacyKeyboard->install($chatId);
 
                 return;
             }
@@ -93,6 +98,7 @@ class StartHandler implements UpdateHandler
                 'parse_mode' => 'HTML',
                 'reply_markup' => json_encode(['inline_keyboard' => $rows], JSON_UNESCAPED_UNICODE),
             ]);
+            $this->legacyKeyboard->install($chatId);
 
             return;
         }
@@ -129,5 +135,6 @@ class StartHandler implements UpdateHandler
                 'inline_keyboard' => $this->keyboards->mainMenu($chatId),
             ], JSON_UNESCAPED_UNICODE),
         ]);
+        $this->legacyKeyboard->install($chatId);
     }
 }

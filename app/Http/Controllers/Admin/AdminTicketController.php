@@ -7,12 +7,17 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\AdminActivity;
 use App\Models\Ticket;
+use App\Models\TicketMessage;
 use App\Services\Panel\PanelSettingsService;
+use App\Services\Support\TicketAttachmentService;
 use App\Services\Support\TicketService;
+use App\Services\Telegram\WebAppAuthService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * The support ticket list, its thread view and the admin's answer.
@@ -32,6 +37,8 @@ class AdminTicketController extends Controller
 {
     public function __construct(
         private readonly TicketService $tickets,
+        private readonly TicketAttachmentService $attachments,
+        private readonly WebAppAuthService $webAppAuth,
     ) {}
 
     public function index(Request $request): View
@@ -83,6 +90,15 @@ class AdminTicketController extends Controller
         return view('admin.tickets.show', [
             'appName' => app(PanelSettingsService::class)->appName(),
             'ticket' => $ticket,
+            'messageAttachments' => $ticket->messages->mapWithKeys(function ($message): array {
+                $metadata = $this->attachments->descriptor($message->attachment);
+
+                return [$message->id => $metadata === null ? null : [
+                    'name' => $metadata['name'],
+                    'type' => $metadata['type'],
+                    'url' => route('admin.tickets.attachment', ['ticket' => $message->ticket_id, 'message' => $message->id]),
+                ]];
+            })->all(),
         ]);
     }
 
@@ -92,19 +108,87 @@ class AdminTicketController extends Controller
     public function reply(Request $request, Ticket $ticket): RedirectResponse
     {
         $data = $request->validate([
-            'message' => ['required', 'string', 'min:1'],
+            'message' => ['nullable', 'string', 'max:4000'],
+            'attachment' => ['nullable', 'file', 'max:10240'],
         ]);
 
-        $this->tickets->reply(
-            $ticket,
-            'ADMIN',
-            (string) ($request->user('admin')?->email ?? 'ادمین پشتیبانی'),
-            trim($data['message']),
-        );
+        $attachment = null;
+        $upload = $request->file('attachment');
+        if ($upload !== null) {
+            try {
+                $attachment = $this->attachments->storeUpload($upload);
+            } catch (\Throwable $exception) {
+                return back()->withInput()->with('error', $exception->getMessage());
+            }
+        }
+        $message = trim((string) ($data['message'] ?? ''));
+        if ($message === '' && $attachment === null) {
+            return back()->withInput()->with('error', 'متن پاسخ یا یک پیوست لازم است.');
+        }
+
+        try {
+            $this->tickets->reply(
+                $ticket,
+                'ADMIN',
+                (string) ($request->user('admin')?->email ?? 'ادمین پشتیبانی'),
+                $message,
+                $attachment,
+            );
+        } catch (\Throwable $exception) {
+            if ($attachment !== null) {
+                $this->attachments->delete(json_encode($attachment));
+            }
+            throw $exception;
+        }
+        $this->tickets->notifyOwnerAdminReply($ticket, $message, $attachment);
 
         $this->record($request, 'ticket_reply', (string) $ticket->id);
 
         return back()->with('success', 'پاسخ شما ارسال شد و پیام به کاربر تحویل گردید.');
+    }
+
+    public function attachment(Request $request, Ticket $ticket, TicketMessage $message): StreamedResponse
+    {
+        abort_unless((int) $message->ticket_id === (int) $ticket->id, 404);
+
+        return $this->streamAttachment($message);
+    }
+
+    /** Owner download authenticated by Telegram WebApp initData. */
+    public function ownerAttachment(Request $request, Ticket $ticket, TicketMessage $message): StreamedResponse
+    {
+        $viewer = $this->webAppAuth->viewer($request, allowAdmin: false);
+        abort_unless($viewer !== null && $viewer['via'] === 'telegram'
+            && (string) $ticket->chat_id === $viewer['chat_id'], 403);
+        abort_unless((int) $message->ticket_id === (int) $ticket->id, 404);
+
+        return $this->streamAttachment($message);
+    }
+
+    private function streamAttachment(TicketMessage $message): StreamedResponse
+    {
+        try {
+            $metadata = $this->attachments->materialize($message);
+        } catch (\Throwable $exception) {
+            Log::warning('Ticket attachment could not be materialized.', ['exception' => class_basename($exception)]);
+            abort(502);
+        }
+        abort_if($metadata === null, 404);
+        $path = $this->attachments->absolutePath($metadata);
+        abort_if($path === null, 404);
+
+        return response()->streamDownload(function () use ($path): void {
+            $stream = fopen($path, 'rb');
+            if ($stream !== false) {
+                fpassthru($stream);
+                fclose($stream);
+            }
+        }, $metadata['name'], [
+            'Content-Type' => $metadata['mime'],
+            'Content-Length' => (string) filesize($path),
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     /**

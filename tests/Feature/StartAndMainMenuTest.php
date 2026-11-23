@@ -97,6 +97,11 @@ class StartAndMainMenuTest extends TestCase
 
         foreach (Http::recorded() as [$request, $response]) {
             if ($request->method() === 'POST' && str_contains($request->url(), 'sendMessage')) {
+                $markup = $request['reply_markup'];
+                $decoded = is_string($markup) ? json_decode($markup, true) : $markup;
+                if (isset($decoded['keyboard'])) {
+                    continue;
+                }
                 $sent[] = (string) $request['text'];
             }
         }
@@ -117,7 +122,11 @@ class StartAndMainMenuTest extends TestCase
             if ($request->method() === 'POST' && str_contains($request->url(), 'sendMessage')) {
                 $markup = $request['reply_markup'];
 
-                $keyboard = is_string($markup) ? json_decode($markup, true) : $markup;
+                $decoded = is_string($markup) ? json_decode($markup, true) : $markup;
+                if (! isset($decoded['inline_keyboard'])) {
+                    continue;
+                }
+                $keyboard = $decoded;
             }
         }
 
@@ -167,6 +176,29 @@ class StartAndMainMenuTest extends TestCase
         $this->assertContains('❓ | سوالات متداول|faq', $labels);
         $this->assertContains('👝 |  کیف پول|wallet', $labels);
         $this->assertContains('🎁 | هدیه دادن سرویس|gift', $labels);
+        $this->assertDatabaseHas('reply_kb_state', ['chat_id' => '555']);
+    }
+
+    public function test_restart_reply_button_is_an_alias_for_start(): void
+    {
+        $user = $this->makeUser();
+        $handler = $this->app->make(StartHandler::class);
+        $update = $this->update('🔄 شروع مجدد');
+
+        $this->assertTrue($handler->supports($update, $user));
+        $handler->handle($update, $user);
+
+        $this->assertSame([''], $this->sentMessages());
+        Http::assertSent(static function (Request $request): bool {
+            if (! str_contains($request->url(), 'sendMessage')) {
+                return false;
+            }
+            $markup = $request['reply_markup'];
+            $decoded = is_string($markup) ? json_decode($markup, true) : $markup;
+
+            return ($decoded['keyboard'][0][0]['text'] ?? null) === 'شروع مجدد'
+                && ($decoded['is_persistent'] ?? false) === true;
+        });
     }
 
     public function test_gift_deep_link_opens_the_claim_preview_instead_of_the_home_screen(): void

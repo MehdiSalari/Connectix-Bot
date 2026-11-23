@@ -6,6 +6,7 @@ namespace App\Services\Telegram;
 
 use App\Exceptions\TelegramApiException;
 use App\Models\User;
+use App\Services\Bot\EmojiAssignmentService;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\User\UserService;
 use App\Telegram\HandlerRegistry;
@@ -72,6 +73,27 @@ class TelegramGateway
             return;
         }
 
+        // Legacy bot.php consumed the primary administrator's next premium
+        // emoji before normal handlers, then returned custom IDs when no
+        // assignment was pending. Keep this scoped to configured bot admins.
+        if ($this->admins->isAdmin($update->fromUserId())) {
+            $emojiAssignments = app(EmojiAssignmentService::class);
+            if ($update->isCallbackQuery() && $emojiAssignments->isPrimaryAdminChat($chatId) && $emojiAssignments->pending() !== null) {
+                $emojiAssignments->cancel();
+            } elseif ($update->message() !== null) {
+                try {
+                    if ($emojiAssignments->handleIncoming($chatId, $update->message())) {
+                        return;
+                    }
+                } catch (Throwable $e) {
+                    Log::warning('Telegram admin emoji assignment could not be handled.', [
+                        'chat_id' => $chatId,
+                        'exception' => $e::class,
+                    ]);
+                }
+            }
+        }
+
         $this->dispatch($update, $user);
     }
 
@@ -83,8 +105,16 @@ class TelegramGateway
         $handler = $this->handlers->firstSupporting($update, $user);
 
         if ($handler === null) {
-            // Legacy ignored updates it had no branch for. A callback query with
-            // no handler is answered so the button stops spinning.
+            // v8 replaced the old persistent keyboard when a user tapped an
+            // obsolete reply button, then explained that the text was unknown.
+            if ($update->text() !== null) {
+                app(LegacyKeyboardService::class)->install((string) $user->chat_id,
+                    '🔄 منوی پایین ربات به‌روز شد؛ از این پس فقط دکمهٔ سبزِ «'.LegacyKeyboardService::LABEL.'» را دارید.');
+                $this->refuse($update, (string) $user->chat_id,
+                    '⚠️ دستور یا دکمه انتخاب‌شده معتبر نیست. لطفاً برای استفاده از خدمات ربات دستور /start را ارسال کنید. 👇');
+            }
+
+            // A callback query with no handler is answered so the button stops spinning.
             $this->telegram->answerCallbackQueryQuietly(
                 $update->callbackId(),
                 'این گزینه منقضی شده است.',

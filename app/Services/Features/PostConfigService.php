@@ -75,7 +75,7 @@ class PostConfigService
                 '{username}' => e((string) ($variables['username'] ?? '')),
             ]);
 
-            return $this->deliver($chatId, EmojiService::renderText($text), $settings);
+            return $this->deliver($chatId, EmojiService::renderHtml($text), $settings);
         } catch (\Throwable $exception) {
             // Optional post-delivery copy must never turn an already-created
             // account/gift into a failed or retryable provisioning result.
@@ -102,7 +102,7 @@ class PostConfigService
                 '{username}' => '<code>sample_user</code>',
             ]);
 
-            return $this->deliver($chatId, EmojiService::renderText($text), $settings);
+            return $this->deliver($chatId, EmojiService::renderHtml($text), $settings);
         } catch (\Throwable $exception) {
             Log::warning('Post-config sample could not be prepared.', [
                 'chat_id' => $chatId,

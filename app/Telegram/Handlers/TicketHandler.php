@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Telegram\Handlers;
 
 use App\Models\User;
+use App\Services\Support\TicketAttachmentService;
 use App\Services\Support\TicketService;
 use App\Services\Telegram\AdminGuard;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
 use App\Telegram\Contracts\UpdateHandler;
 use App\Telegram\TelegramUpdate;
+use Illuminate\Support\Facades\Log;
 
 /**
  * The ticketing menu and its callbacks, port of the `tickets`, `tickets_new`
@@ -56,6 +58,7 @@ class TicketHandler implements UpdateHandler
         private readonly TelegramService $telegram,
         private readonly UserStateService $state,
         private readonly AdminGuard $admins,
+        private readonly TicketAttachmentService $attachments,
     ) {}
 
     public function supports(TelegramUpdate $update, User $user): bool
@@ -68,10 +71,6 @@ class TicketHandler implements UpdateHandler
                 || $this->suffixOf($data) !== null;
         }
 
-        if ($update->text() === null) {
-            return false;
-        }
-
         // /start escapes every step in the fork (its case precedes the
         // actionStep branch), so it must reach StartHandler instead.
         if (trim((string) $update->text()) === '/start') {
@@ -79,7 +78,7 @@ class TicketHandler implements UpdateHandler
         }
 
         // The three text steps the ticket flows arm.
-        return in_array(
+        $armed = in_array(
             ($this->state->get($user) ?? [])['action'] ?? null,
             [
                 TicketService::ACTION_TICKET_NEW,
@@ -88,6 +87,8 @@ class TicketHandler implements UpdateHandler
             ],
             true,
         );
+
+        return $armed && ($update->text() !== null || $this->hasAttachment($update));
     }
 
     public function handle(TelegramUpdate $update, User $user): void
@@ -95,7 +96,11 @@ class TicketHandler implements UpdateHandler
         $data = $update->callbackData();
 
         if ($data === null) {
-            $this->handleText($update, $user);
+            if ($this->hasAttachment($update)) {
+                $this->handleAttachment($update, $user);
+            } else {
+                $this->handleText($update, $user);
+            }
 
             return;
         }
@@ -149,6 +154,47 @@ class TicketHandler implements UpdateHandler
         if ($result !== null) {
             $this->respond($update, $user, $result);
         }
+    }
+
+    private function handleAttachment(TelegramUpdate $update, User $user): void
+    {
+        $state = $this->state->get($user) ?? [];
+        $action = $state['action'] ?? null;
+        if (! in_array($action, [
+            TicketService::ACTION_TICKET_NEW,
+            TicketService::ACTION_USER_REPLY,
+            TicketService::ACTION_ADMIN_REPLY,
+        ], true)) {
+            return;
+        }
+        if ($action === TicketService::ACTION_ADMIN_REPLY && ! $this->isAdmin($update)) {
+            $this->state->clear($user);
+            $this->telegram->sendMessage((string) $user->chat_id, '⛔ دسترسی غیرمجاز.', ['parse_mode' => 'HTML']);
+
+            return;
+        }
+
+        try {
+            $attachment = $this->attachments->ingestTelegram($update->message() ?? []);
+            $text = trim((string) ($update->caption() ?? ''));
+            $result = match ($action) {
+                TicketService::ACTION_TICKET_NEW => $this->tickets->submitTicket($user, $text, $attachment),
+                TicketService::ACTION_USER_REPLY => $this->tickets->appendUserMessage($user, $text, $attachment),
+                TicketService::ACTION_ADMIN_REPLY => $this->tickets->addAdminMessage($user, $text, $this->isAdmin($update), $attachment),
+                default => ['text' => 'ابتدا از منوی تیکت، ارسال پیام را آغاز کنید.', 'reply_markup' => null],
+            };
+            $this->respond($update, $user, $result);
+        } catch (\Throwable $exception) {
+            Log::warning('Ticket attachment ingestion failed.', ['exception' => class_basename($exception)]);
+            $this->telegram->sendMessage((string) $user->chat_id, 'دریافت یا بررسی پیوست ناموفق بود. لطفاً فایل مجاز دیگری ارسال کنید.', ['parse_mode' => 'HTML']);
+        }
+    }
+
+    private function hasAttachment(TelegramUpdate $update): bool
+    {
+        $message = $update->message() ?? [];
+
+        return ! empty($message['photo']) || ! empty($message['voice']) || ! empty($message['document']);
     }
 
     /**
