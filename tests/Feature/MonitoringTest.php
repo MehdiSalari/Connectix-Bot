@@ -85,6 +85,25 @@ class MonitoringTest extends TestCase
         $this->assertSame([1 => 2, 2 => 2], $counters);
     }
 
+    public function test_round_robin_budget_keeps_state_for_active_panels_not_checked_this_pass(): void
+    {
+        foreach (['Node A', 'Node B'] as $name) {
+            Panel::query()->create(['name' => $name, 'type' => 'marzban', 'base_url' => 'https://panel.test', 'secret' => 'encrypted', 'is_active' => true]);
+        }
+        $health = app(HealthMonitorService::class);
+        $health->save(['on' => true, 'interval' => 5, 'window' => 30, 'rate' => 50, 'min_orders' => 5, 'streak' => 3, 'panel_fails' => 1, 'cooldown' => 60, 'recovery' => true, 'target' => 'main']);
+        $health->check(1_800_000_000, fn () => ['ok' => false, 'msg' => 'offline']);
+
+        // Force the time-budget branch after the first panel. Node B remains
+        // active, so its previous failure and alert state must survive this pass.
+        $health->check(1_800_000_010, fn () => ['ok' => true], 0);
+
+        $state = json_decode((string) DB::table('panel_settings')->where('setting_key', 'health_state')->value('setting_value'), true);
+        $counters = json_decode((string) DB::table('panel_settings')->where('setting_key', 'health_panel_fails')->value('setting_value'), true);
+        $this->assertArrayHasKey('panel:2', $state);
+        $this->assertSame(1, $counters[2]);
+    }
+
     public function test_gateway_failed_streak_alerts_and_expired_orders_do_not_inflate_failure_rate(): void
     {
         $now = 1_800_000_000;

@@ -503,10 +503,42 @@ class BroadcastService
                 continue;
             }
             $scheduled = DB::table('scheduled_broadcasts')->where('id', $scheduledId)->first();
-            $job = $this->createJob('COPY', null, $scheduled->admin_chat_id, [
-                'from_chat_id' => $scheduled->source_chat_id, 'message_id' => $scheduled->source_message_id,
-                'notify_chat_id' => $scheduled->admin_chat_id, 'notify_title' => '✅ <b>ارسال زمان‌بندی‌شده انجام شد</b>',
-            ]);
+            try {
+                // The durable job and its schedule link must commit together. If
+                // the process dies between two independent commits, recovery can
+                // otherwise resume an unlinked job and later enqueue the same
+                // scheduled copy again after the ten-minute orphan timeout.
+                $job = DB::transaction(function () use ($scheduledId, $scheduled): array {
+                    $created = $this->createJob('COPY', null, $scheduled->admin_chat_id, [
+                        'from_chat_id' => $scheduled->source_chat_id, 'message_id' => $scheduled->source_message_id,
+                        'notify_chat_id' => $scheduled->admin_chat_id, 'notify_title' => '✅ <b>ارسال زمان‌بندی‌شده انجام شد</b>',
+                    ]);
+
+                    if (empty($created['success'])) {
+                        if (! empty($created['running_id'])) {
+                            return $created;
+                        }
+
+                        throw new \RuntimeException((string) ($created['message'] ?? 'Scheduled broadcast job creation failed.'));
+                    }
+
+                    $linked = DB::table('scheduled_broadcasts')->where('id', $scheduledId)
+                        ->where('status', 'RUNNING')->whereNull('broadcast_log_id')
+                        ->update(['broadcast_log_id' => $created['id']]);
+
+                    if ($linked !== 1) {
+                        throw new \RuntimeException('Scheduled broadcast job could not be linked to its schedule.');
+                    }
+
+                    return $created;
+                });
+            } catch (Throwable $exception) {
+                Log::warning('Scheduled broadcast job creation/link failed.', [
+                    'scheduled_id' => $scheduledId,
+                    'exception' => class_basename($exception),
+                ]);
+                $job = ['success' => false, 'message' => 'ثبت کار ارسال زمان‌بندی‌شده انجام نشد.'];
+            }
             if (empty($job['success'])) {
                 DB::table('scheduled_broadcasts')->where('id', $scheduledId)->update([
                     'status' => ! empty($job['running_id']) ? 'PENDING' : 'FAILED', 'claimed_at' => null,
@@ -522,7 +554,6 @@ class BroadcastService
 
                 continue;
             }
-            DB::table('scheduled_broadcasts')->where('id', $scheduledId)->update(['broadcast_log_id' => $job['id']]);
             $result = $this->processJob((int) $job['id'], $job['token']);
             if (in_array($result['status'] ?? '', ['COMPLETED', 'STOPPED'], true)) {
                 DB::table('scheduled_broadcasts')->where('id', $scheduledId)->update(['status' => 'DONE', 'executed_at' => now()]);

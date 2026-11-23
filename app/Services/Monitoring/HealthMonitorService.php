@@ -63,7 +63,7 @@ class HealthMonitorService
     }
 
     /** @return array{skipped:bool,lines:array,alerts:int} */
-    public function check(?int $now = null, ?callable $panelCheck = null): array
+    public function check(?int $now = null, ?callable $panelCheck = null, float $panelCheckBudgetSeconds = 60.0): array
     {
         $now ??= time();
         $cfg = $this->settings();
@@ -97,18 +97,18 @@ class HealthMonitorService
         try {
             $active = Panel::query()->where('is_active', true)->whereIn('type', array_keys(PanelNodeService::TYPES))->get(['id', 'name']);
             $previous = $this->json('health_panel_fails');
-            $activeKeys = [];
+            $activePanelIds = $active->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+            $activeKeys = array_map(static fn (int $id): string => 'panel:'.$id, $activePanelIds);
             $count = $active->count();
             $offset = $count > 0 ? ((int) $this->read('health_panel_off', 0) % $count) : 0;
             $startedAt = microtime(true);
             $done = 0;
             for ($index = 0; $index < $count; $index++) {
-                if ($index > 0 && microtime(true) - $startedAt > 60) {
+                if ($index > 0 && microtime(true) - $startedAt > $panelCheckBudgetSeconds) {
                     break;
                 }
                 $panel = $active[($offset + $index) % $count];
                 $done++;
-                $activeKeys[] = 'panel:'.$panel->id;
                 try {
                     $result = $panelCheck ? $panelCheck((int) $panel->id) : $this->panels->testPanel((int) $panel->id);
                 } catch (Throwable $e) {
@@ -124,7 +124,12 @@ class HealthMonitorService
             }
             foreach (array_keys($state) as $key) {
                 if (str_starts_with($key, 'panel:') && ! in_array($key, $activeKeys, true)) {
-                    unset($state[$key], $previous[substr($key, 6)]);
+                    unset($state[$key]);
+                }
+            }
+            foreach (array_keys($previous) as $panelId) {
+                if (! in_array((int) $panelId, $activePanelIds, true)) {
+                    unset($previous[$panelId]);
                 }
             }
             $this->write('health_panel_fails', json_encode($previous));

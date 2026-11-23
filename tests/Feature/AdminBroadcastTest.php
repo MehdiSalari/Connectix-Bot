@@ -8,6 +8,7 @@ use App\Enums\AdminRole;
 use App\Models\Admin;
 use App\Models\User;
 use App\Services\Broadcast\BroadcastService;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\UploadedFile;
@@ -457,6 +458,30 @@ class AdminBroadcastTest extends TestCase
         $this->assertSame(1, $result['scheduled']);
         $this->assertSame('DONE', DB::table('scheduled_broadcasts')->where('id', $scheduledId)->value('status'));
         Http::assertSent(fn (HttpRequest $request): bool => str_ends_with($request->url(), '/copyMessage'));
+    }
+
+    public function test_scheduled_job_creation_rolls_back_if_the_schedule_link_cannot_be_saved(): void
+    {
+        $this->makeUser('553');
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => []], 200)]);
+        $scheduledId = $this->broadcast()->scheduleCopy('10', '-100123', '55', now()->addMinute());
+        DB::table('scheduled_broadcasts')->where('id', $scheduledId)->update(['scheduled_at' => now()->subMinute()]);
+
+        DB::listen(static function (QueryExecuted $query): void {
+            $sql = strtolower($query->sql);
+            if (str_starts_with(ltrim($sql), 'update')
+                && str_contains($sql, 'scheduled_broadcasts')
+                && preg_match('/\bset\s+[`"]?broadcast_log_id[`"]?/i', $sql)) {
+                throw new \RuntimeException('Simulated failure after job creation but before its schedule link is committed.');
+            }
+        });
+
+        $this->broadcast()->runLifecycleTick();
+
+        $this->assertSame('FAILED', DB::table('scheduled_broadcasts')->where('id', $scheduledId)->value('status'));
+        $this->assertSame(0, DB::table('broadcast_logs')->count(), 'The unlinked job must roll back with the schedule transaction.');
+        $this->assertSame(0, DB::table('broadcast_recipients')->count());
+        Http::assertNotSent(fn (HttpRequest $request): bool => str_ends_with($request->url(), '/copyMessage'));
     }
 
     public function test_copy_and_forward_jobs_use_their_matching_telegram_methods_and_pin_copy_results(): void
