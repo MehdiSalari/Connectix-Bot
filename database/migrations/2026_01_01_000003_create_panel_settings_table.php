@@ -19,11 +19,13 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('panel_settings', function (Blueprint $table): void {
-            $table->string('setting_key', 190)->primary();
-            $table->longText('setting_value')->nullable();
-            $table->timestamp('updated_at')->useCurrent();
-        });
+        if (! Schema::hasTable('panel_settings')) {
+            Schema::create('panel_settings', function (Blueprint $table): void {
+                $table->string('setting_key', 190)->primary();
+                $table->longText('setting_value')->nullable();
+                $table->timestamp('updated_at')->useCurrent();
+            });
+        }
     }
 
     public function down(): void

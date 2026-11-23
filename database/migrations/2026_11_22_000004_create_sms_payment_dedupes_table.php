@@ -17,10 +17,12 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('sms_payment_dedupes', function (Blueprint $table): void {
-            $table->char('fingerprint', 64)->primary();
-            $table->timestamp('expires_at')->index();
-        });
+        if (! Schema::hasTable('sms_payment_dedupes')) {
+            Schema::create('sms_payment_dedupes', function (Blueprint $table): void {
+                $table->char('fingerprint', 64)->primary();
+                $table->timestamp('expires_at')->index();
+            });
+        }
     }
 
     public function down(): void

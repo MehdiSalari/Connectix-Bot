@@ -42,6 +42,9 @@ return new class extends Migration
 
     private function createLoyaltyPoints(): void
     {
+        if (Schema::hasTable('loyalty_points')) {
+            return;
+        }
         Schema::create('loyalty_points', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id', 64);
@@ -61,6 +64,9 @@ return new class extends Migration
 
     private function createLoyaltyRewards(): void
     {
+        if (Schema::hasTable('loyalty_rewards')) {
+            return;
+        }
         Schema::create('loyalty_rewards', function (Blueprint $table): void {
             $table->id();
             $table->string('title', 120);
@@ -84,6 +90,9 @@ return new class extends Migration
 
     private function createLoyaltyRedemptions(): void
     {
+        if (Schema::hasTable('loyalty_redemptions')) {
+            return;
+        }
         Schema::create('loyalty_redemptions', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id', 64);
@@ -104,6 +113,9 @@ return new class extends Migration
 
     private function createLoyaltyCodes(): void
     {
+        if (Schema::hasTable('loyalty_codes')) {
+            return;
+        }
         Schema::create('loyalty_codes', function (Blueprint $table): void {
             $table->id();
             $table->integer('reward_id');
@@ -118,6 +130,9 @@ return new class extends Migration
 
     private function createPanels(): void
     {
+        if (Schema::hasTable('panels')) {
+            return;
+        }
         Schema::create('panels', function (Blueprint $table): void {
             $table->id();
             $table->string('name', 100);
@@ -135,6 +150,9 @@ return new class extends Migration
 
     private function createLocalPlans(): void
     {
+        if (Schema::hasTable('local_plans')) {
+            return;
+        }
         Schema::create('local_plans', function (Blueprint $table): void {
             $table->id();
             $table->string('name', 100)->default('');
@@ -153,6 +171,9 @@ return new class extends Migration
 
     private function createCustomPlanSettings(): void
     {
+        if (Schema::hasTable('custom_plan_settings')) {
+            return;
+        }
         Schema::create('custom_plan_settings', function (Blueprint $table): void {
             $table->id();
             $table->boolean('is_active')->default(true);
