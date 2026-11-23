@@ -129,11 +129,28 @@ paths and are never served over HTTP.
 * * * * * cd /path/to/connectix && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-That single entry runs the whole schedule (`routes/console.php`): wallet
-sync 03:00, client sync 03:15, user profile refresh hourly at :20, update
-ledger prune hourly. Every command takes its own `Cache::lock()` and
-`withoutOverlapping()`, so a slow panel response cannot pile runs up. There
-is no worker to supervise: `QUEUE_CONNECTION=sync` and the webhook answers
+That single entry runs the whole schedule (`routes/console.php`). The current
+jobs and cadences are:
+
+| Cadence | Jobs |
+|---|---|
+| Daily 03:15 | Seller client catalogue sync (`sync-clients`) |
+| Hourly at :20 | Telegram user-profile sync (`sync-user-profiles`) |
+| Hourly | Update/ledger pruning (`prune`) |
+| Every 30 minutes | Expiry/usage notifications (`notifications-due`); queued win-back delivery (`winback-queued`, max 200 recipients per run) |
+| Every 15 minutes | Automatic database-backup slot check (`db-backup-due`; actual daily/weekly time is configured in Admin → Features) |
+| Every 10 minutes | Automatic wallet renewal (`auto-renew-due`) |
+| Every 5 minutes | Panel/gateway health checks (`health-monitor`) |
+| Every minute | Crypto chain polling, online-gateway verification/expiry, Bundle reconciliation, stale Extra Traffic/local-service/Gift claim freezing, gateway reports, scheduled Broadcast lifecycle and scheduler heartbeat |
+| Every 20 seconds | Near-limit Bundle hot-sync (`bundle-hot-sync`) |
+
+The 20-second task is a sub-minute schedule: Laravel keeps `schedule:run`
+alive for the remainder of that minute, so do not wrap it in a command that
+terminates the scheduler early. `php artisan schedule:list` shows the effective
+schedule after deployment. The jobs use `Cache::lock()` and/or
+`withoutOverlapping()`; a stale external mutation is frozen for operator
+review, not blindly replayed. `CronMonitor` records job outcomes. There is no
+queue worker to supervise: `QUEUE_CONNECTION=sync` and the webhook answers
 inline, which is what a shared host is good at.
 
 ## 9. Telegram webhook
@@ -188,7 +205,7 @@ false failures during Phase 18 - always `php artisan config:clear` (or
   chat id (`Telegram handler failed...`) - grep `storage/logs/laravel-*.log`
   for those when a user reports a dead button.
 
-## 12. Backup strategy
+## 12. Backup strategy and in-panel backup/restore
 
 Before every release, every migration and every import:
 
@@ -199,9 +216,32 @@ Before every release, every migration and every import:
    Without `APP_KEY`, encrypted cookies and the remembered login are lost
    (a new one can be generated, at the cost of signing everyone out again).
 3. **`storage/app/connectix/`**: wizard state and generated key files.
-4. Nothing else is precious: code comes from git, `vendor/` from Composer,
-   media (broadcast uploads, guides) is replaceable and worth a periodic
-   extra copy if operators upload originals only there.
+4. Nothing else is precious: code comes from git, `vendor/` from Composer.
+   Media (broadcast uploads, guides) is replaceable, but keep an extra copy if
+   operators upload originals only to this host.
+
+The admin panel also has two separate backup paths:
+
+* **Database backup** (`DbBackupAdminService`) can be enabled for daily or
+  weekly delivery at a configured Tehran-local time and destination. The
+  scheduler checks it every 15 minutes and recovers a missed due slot. Dumps
+  are written to private storage, carry an integrity manifest, and retain the
+  latest three local archives. MySQL uses a consistent repeatable-read
+  snapshot; Telegram delivery is subject to its document-size limit. Keep an
+  independent off-host copy as well.
+* **Files backup** (`FilesBackupAdminService`) is an explicit admin action. It
+  archives the legacy runtime config, bot config when present and `assets/`
+  with a SHA-256 manifest. It excludes `.env`, application keys and symlinks;
+  the archive is kept in private storage and can be sent to the configured
+  admin through Telegram.
+* **Restore** is a separate, deliberate operation. The uploaded SQL/ZIP is
+  staged and validated before touching the database; restore is primary-admin
+  only and requires password (and TOTP when enabled). A pre-restore snapshot is
+  created first, and failures trigger rollback/recovery. Restore is supported
+  for MySQL table data only: SQLite restore and executable database objects
+  (views, triggers, routines and events) fail closed rather than being
+  partially restored. Never treat a local SQLite test as production MySQL
+  restore acceptance.
 
 Suggested rhythm: dump the database weekly and before each release; keep
 `.env` in the host's password manager, not in the repository (it never has

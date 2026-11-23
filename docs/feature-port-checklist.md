@@ -25,7 +25,7 @@
 > | Ticket attachments / ChannelPost | Partial | private attachments/owner+staff download/relay و ChannelPost CRUD/send/preview/history؛ focused feature tests | Telegram واقعی، bot/channel rights و MySQL |
 > | Reseller/FlashSale | Partial | admin+bot lifecycle و purchase/renewal pricing integration؛ `AdminResellerTest`, `ResellerBotFlowTest`, `AdminFlashSaleTest`, `FlashSaleBotTest`, `FlashSalePurchaseTest` | MySQL concurrent quota/sale-end و live payment/panel |
 >
-> **Verification این نشست:** Full PHPUnit suite: 1234 passed، 1 skipped (5637 assertions؛ 160s)؛ Setup 46/205؛ SetupHardening 6/18؛ Setup focused 3/24؛ PlanVisibility + AdminFeatures 24/152؛ BundleLifecycle + BundleSlugHandler + AccountMenu 28/195؛ EmojiRendering + PostConfig + AdminChannelPost + EmojiAssignment 41/192؛ Broadcast/AutoTick/Winback/Monitoring/Emoji/ChannelPost/Ticket/LegacyKeyboard/Backup/Restore/Gateway regressions 288 passed، 1 skipped/1434 assertions؛ reseller/flash-sale/gateway-report/winback regressions 40 passed/218 assertions (reseller/flash-sale isolated: 39/190). `vendor/bin/pint --test`، `git diff --check` و `composer validate --no-check-publish` موفق؛ `npm ci` و `npm run build` موفق؛ `npm audit` صفر آسیب‌پذیری گزارش کرد و lockfile در commit `154db8b` اصلاح شد. `composer audit --locked --ignore-unreachable` در cache محلی advisory نیافت، اما feed زنده Packagist timeout شد. SQLite و HTTP fake جایگزین MySQL concurrency، Telegram/Seller API واقعی یا staging acceptance نیستند.
+> **Verification این نشست:** Full PHPUnit suite نهایی: 1280 passed، 1 skipped (5892 assertions؛ 187.41s)؛ Guide/FAQ + Coupon regression: 71 passed/254 assertions؛ Purchase/Coupon callback regression: 11 passed/36 assertions. `vendor/bin/pint --test` و `git diff --check` موفق‌اند. Verificationهای قبلی Setup، PlanVisibility، Bundle، Emoji، Broadcast/AutoTick/Winback، Backup/Restore و Gateway در خطوط بعدی حفظ شده‌اند. SQLite و HTTP fake جایگزین MySQL concurrency، Telegram/Seller API واقعی یا staging acceptance نیستند.
 >
 > وضعیت موج P2.10 در مرجع v8: account pool چندفروشنده، اولویت، owner affinity، plan-ID translation، failover و circuit breaker در Laravel پیاده‌سازی شده‌اند. Full PHPUnit suite در آخرین اجرای 2026-11-22 پس از اصلاح seller pinning با `900 passed / 3838 assertions` سبز شد. تست هم‌زمانی MySQL و Seller API زنده همچنان شرط بستن کامل P2.10 هستند. جزئیات انتقال Custom Plan v8 در دو سند مرجع مستقل ثبت شده و فعلاً `partial` است: مسیر Connectix پویا/امن پیاده شده، اما driver ساخت اکانت روی پنل‌های محلی هنوز وجود ندارد و آن مسیر به تحویل دستی می‌رود.
 
@@ -72,7 +72,7 @@
 - [x] **W3.5** درگاه‌های پرداخت (`gateways`) — زرین‌پال/نکست‌پی/NOWPayments + صف فعال‌سازی و نرخ
 - [x] **W3.6** پنل‌های VPN و پلن‌ها (`panels`) — Marzban/3x-ui/Remnawave/Hiddify + پلن‌های محلی + تست اتصال + رمز AES-256-GCM
 - [x] **W3.7** پرداخت کریپتو (`crypto`) — تنظیم شبکه/آدرس/تایید خودکار + صف بررسی هش‌ها
-- [x] **W3.8** کد تخفیف (`coupons`) — کدهای محلی + محدودیت استفاده
+- [~] **W3.8** کد تخفیف (`coupons`) — جدول محلی مطابق v8، local-first، plan/date restrictions، usage cap از پرداخت موفق، reseller gate و جلوگیری از صفرشدن فاکتور عادی؛ `AdminCouponsTest`, `CouponServiceTest`, `PurchaseFlowTest`. MySQL concurrent cap و Seller API/payment واقعی هنوز پذیرش می‌خواهند.
 - [x] **W3.9** پلن سفارشی (`custom-plan`) — قیمت/GB/روز + متن‌ها
 - [x] **W3.10** حراج زمان‌دار (`flash-sales`) — تعریف/فعال‌سازی/حذف + بنر و تایمر ربات
 - [x] **W3.11** سیستم امتیازدهی (`loyalty`) — تنظیم امتیاز، جوایز، لیست کدها، کسر/افزودن دستی با دلیل
@@ -82,6 +82,7 @@
 - [x] **W3.15** یادآور و هشدار (`notifications`) — روز قبل انقضا، درصد مصرف، تست ارسال
 - [x] **W3.16** بازگشت مشتری (`winback`) — تنظیم روز نخرید، پیام، کد تخفیف، اجرا/توقف کمپین
 - [x] **W3.17** ویژگی‌های ویژه (`features`) — برند، ایموجی استارت، اعتبار خوش‌آمدگویی، بکاپ دیتابیس خودکار، قفل نصب
+- [~] **W3.18** Guide/FAQ دیتابیس‌محور — CRUD پنل، seed یک‌باره v8، دسته‌بندی سیستم‌عامل، FAQ، HTML امن، GlassButtons، دانلود خودکار و premium icon؛ `AdminGuideTest`, `GuideAndDownloadMenuTest`, `SupportFaqMenuTest`. Telegram واقعی و Premium icon ownership هنوز پذیرش می‌خواهند.
 
 ## موج ۴ — سمت ربات (هندلرها + سرویس‌های سخت‌افزاری)
 

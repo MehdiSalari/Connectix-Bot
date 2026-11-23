@@ -44,6 +44,7 @@
 | پنلها/پلنهای محلی (AES-256-GCM) | `AdminPanelController` + `admin/panels/`, `Panels/PanelNodeService` | `AdminPanelTest`, `AdminPanelNodesTest` |
 | پرداخت کریپتو | `AdminCryptoController` + `admin/crypto/`, `Crypto/CryptoConfigService` | `AdminCryptoTest` |
 | کد تخفیف | `AdminCouponController` + `admin/coupons/` | `AdminCouponsTest` |
+| آموزش‌ها و FAQ دیتابیس‌محور | `AdminGuideController` + `admin/guides/`, `GuideContentService`, `GuideHandler`, `FaqHandler` | `AdminGuideTest`, `GuideAndDownloadMenuTest`, `SupportFaqMenuTest` |
 | پلن سفارشی | `AdminCustomPlanController` + `admin/custom-plan/`, `Shop/CustomPlanConfigService` | `AdminCustomPlanTest` |
 | حراج زماندار | `AdminFlashSaleController` + `admin/flash-sales/`, `Shop/FlashSaleAdminService` | `AdminFlashSaleTest` |
 | امتیازدهی/وفاداری | `AdminLoyaltyController` + `admin/loyalty/`, `Loyalty/LoyaltyAdminService` | `AdminLoyaltyTest` |
