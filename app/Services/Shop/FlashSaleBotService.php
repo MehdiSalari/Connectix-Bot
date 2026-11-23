@@ -21,6 +21,49 @@ use Illuminate\Support\Facades\Log;
  */
 class FlashSaleBotService
 {
+    /** The v8 plan-button label: a struck-through original plus the sale price. */
+    public static function listPriceText(array $plan): string
+    {
+        $planId = (string) ($plan['id'] ?? '');
+        $original = (int) str_replace(',', '', (string) ($plan['sell_price'] ?? 0));
+        $sale = self::activeForPlan($planId);
+
+        if ($sale === null) {
+            return (string) ($plan['sell_price'] ?? '').' تومان';
+        }
+
+        [$final] = FlashSaleAdminService::priceWithSale($original, $sale);
+
+        return self::strike(number_format($original)).' ➜ '.number_format($final).' تومان 🔥';
+    }
+
+    /** The v8 plan-list banner uses the active sale ending soonest among the visible plans. */
+    public static function listBanner(array $plans): string
+    {
+        $soonest = null;
+
+        foreach ($plans as $plan) {
+            $sale = self::activeForPlan((string) ($plan['id'] ?? ''));
+
+            if ($sale !== null && ($soonest === null || $sale['ends_at'] < $soonest['ends_at'])) {
+                $soonest = $sale;
+            }
+        }
+
+        return $soonest === null
+            ? ''
+            : "\n\n🔥 حراج ویژه فعال است! تا پایان حراج: ".FlashSaleAdminService::remainingText((string) $soonest['ends_at']);
+    }
+
+    /** The v8 selected-plan confirmation, shown only when the sale beats reseller pricing. */
+    public static function messageLine(array $sale, int $originalPrice, int $finalPrice): string
+    {
+        $remaining = FlashSaleAdminService::remainingText((string) $sale['ends_at']);
+
+        return "\n🔥 <b>حراج ویژه</b>: قیمت اصلی <s>".number_format($originalPrice).'</s> ➜ <b>'.number_format($finalPrice).'</b> تومان'
+            .($remaining !== '' ? "\n⏳ زمان باقی‌مانده تا پایان حراج: <b>{$remaining}</b>" : '');
+    }
+
     /**
      * The «🔥 حراج ویژه» banner line for one plan, with the struck-through
      * original price, the sale price and the remaining time.
@@ -63,6 +106,17 @@ class FlashSaleBotService
     public static function isOnSale(string $planId): bool
     {
         return self::activeForPlan($planId) !== null;
+    }
+
+    private static function strike(string $value): string
+    {
+        $result = '';
+
+        foreach (preg_split('//u', $value, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $character) {
+            $result .= $character."\u{0336}";
+        }
+
+        return $result;
     }
 
     /**

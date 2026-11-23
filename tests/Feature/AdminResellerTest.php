@@ -119,6 +119,9 @@ class AdminResellerTest extends TestCase
             ->assertSee('نمایندگی‌ها')
             ->assertSee('درخواست‌های در انتظار')
             ->assertSee('سهمیهٔ تست رایگان')
+            ->assertSee('reseller-plan-discounts')
+            ->assertSee('استفاده از کد تخفیف برای نمایندگان')
+            ->assertSee('اجازهٔ استفاده از کد تخفیف')
             ->assertSee('صفر کردن مصرف')
             ->assertSee('553');
     }
@@ -133,6 +136,11 @@ class AdminResellerTest extends TestCase
                 'reseller_monthly_quota' => '1',
                 'reseller_default_discount_type' => 'fixed',
                 'reseller_default_discount_value' => '20000',
+                'reseller_allow_coupons' => '0',
+                'reseller_plan_discounts_json' => json_encode([
+                    '11' => ['type' => 'percent', 'value' => 15],
+                    '12' => ['type' => 'fixed', 'value' => 20000],
+                ]),
             ])
             ->assertRedirect()
             ->assertSessionHas('success');
@@ -143,6 +151,14 @@ class AdminResellerTest extends TestCase
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'reseller_monthly_quota', 'setting_value' => '1']);
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'reseller_default_discount_type', 'setting_value' => 'fixed']);
         $this->assertDatabaseHas('panel_settings', ['setting_key' => 'reseller_default_discount_value', 'setting_value' => '20000']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'reseller_allow_coupons', 'setting_value' => '0']);
+        $this->assertDatabaseHas('panel_settings', [
+            'setting_key' => 'reseller_plan_discounts',
+            'setting_value' => json_encode([
+                '11' => ['type' => 'percent', 'value' => 15.0],
+                '12' => ['type' => 'fixed', 'value' => 20000.0],
+            ]),
+        ]);
 
         $service = app(ResellerService::class);
         $settings = $service->settings();
@@ -150,6 +166,8 @@ class AdminResellerTest extends TestCase
         $this->assertSame(100000.0, $settings['reseller_min_wallet_balance']);
         $this->assertTrue($settings['reseller_default_test_unlimited']);
         $this->assertTrue($settings['reseller_monthly_quota']);
+        $this->assertFalse($settings['reseller_allow_coupons']);
+        $this->assertSame(15.0, $settings['reseller_plan_discounts']['11']['value']);
         // Unlimited wins over the number when the default is read back.
         $this->assertSame(-1, $service->effectiveTestLimit(new Reseller(['test_limit' => null])));
     }
@@ -173,6 +191,16 @@ class AdminResellerTest extends TestCase
                 'reseller_default_discount_value' => '0',
             ])
             ->assertSessionHasErrors('reseller_default_discount_type');
+
+        $this->postingAs()
+            ->post(route('admin.resellers.settings'), [
+                'reseller_min_wallet_balance' => '0',
+                'reseller_default_test_limit' => '1',
+                'reseller_default_discount_type' => 'percent',
+                'reseller_default_discount_value' => '0',
+                'reseller_plan_discounts_json' => '{invalid',
+            ])
+            ->assertSessionHasErrors('reseller_plan_discounts_json');
     }
 
     // -----------------------------------------------------------------
@@ -268,6 +296,50 @@ class AdminResellerTest extends TestCase
         $this->assertSame('fixed', $discount['type']);
         $this->assertSame(15000.0, $discount['value']);
         $this->assertTrue($discount['custom']);
+    }
+
+    public function test_custom_reseller_discount_override_is_preserved_when_global_plan_discounts_change(): void
+    {
+        $reseller = $this->makeReseller();
+        app(ResellerService::class)->setDiscount($reseller, 'fixed', 12000);
+
+        $this->postingAs()->post(route('admin.resellers.settings'), [
+            'reseller_min_wallet_balance' => '0',
+            'reseller_default_test_limit' => '1',
+            'reseller_default_discount_type' => 'percent',
+            'reseller_default_discount_value' => '5',
+            'reseller_plan_discounts_json' => json_encode([
+                '11' => ['type' => 'percent', 'value' => 25],
+            ]),
+        ])->assertRedirect();
+
+        $discount = app(ResellerService::class)->discountFor($reseller->refresh(), '11');
+        $this->assertSame('fixed', $discount['type']);
+        $this->assertSame(12000.0, $discount['value']);
+        $this->assertTrue($discount['custom']);
+    }
+
+    public function test_coupon_mode_can_allow_deny_or_follow_global_default(): void
+    {
+        $reseller = $this->makeReseller();
+
+        $this->postingAs()->post(route('admin.resellers.coupon-mode'), [
+            'reseller' => $reseller->id,
+            'mode' => 'deny',
+        ])->assertRedirect();
+        $this->assertFalse(app(ResellerService::class)->couponsAllowed($reseller->chat_id));
+
+        $this->postingAs()->post(route('admin.resellers.coupon-mode'), [
+            'reseller' => $reseller->id,
+            'mode' => 'allow',
+        ])->assertRedirect();
+        $this->assertTrue(app(ResellerService::class)->couponsAllowed($reseller->chat_id));
+
+        $this->postingAs()->post(route('admin.resellers.coupon-mode'), [
+            'reseller' => $reseller->id,
+            'mode' => 'default',
+        ])->assertRedirect();
+        $this->assertNull($reseller->refresh()->coupon_mode);
     }
 
     public function test_discount_validation_rejects_an_unknown_type_and_a_negative_value(): void
@@ -392,6 +464,7 @@ class AdminResellerTest extends TestCase
             [route('admin.resellers.quota'), ['reseller' => $reseller->id, 'test_limit' => '2']],
             [route('admin.resellers.reset-used'), ['reseller' => $reseller->id]],
             [route('admin.resellers.discount'), ['reseller' => $reseller->id, 'type' => 'percent', 'value' => '5']],
+            [route('admin.resellers.coupon-mode'), ['reseller' => $reseller->id, 'mode' => 'deny']],
             [route('admin.resellers.decide'), ['request_id' => $request->id, 'action' => 'approve']],
         ] as [$url, $payload]) {
             $this->postingAs(AdminRole::Editor)

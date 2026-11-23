@@ -12,6 +12,7 @@ use App\Services\Resellers\ResellerService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 /**
@@ -56,7 +57,35 @@ class AdminResellerController extends Controller
             'reseller_monthly_quota' => ['sometimes', 'boolean'],
             'reseller_default_discount_type' => ['required', Rule::in(ResellerService::DISCOUNT_TYPES)],
             'reseller_default_discount_value' => ['required', 'numeric', 'min:0'],
+            'reseller_allow_coupons' => ['sometimes', 'boolean'],
+            'reseller_plan_discounts_json' => ['nullable', 'string', 'max:32000'],
         ]);
+
+        if ($request->exists('reseller_plan_discounts_json')) {
+            $rawPlanDiscounts = trim((string) ($data['reseller_plan_discounts_json'] ?? ''));
+            $planDiscounts = $rawPlanDiscounts === '' ? [] : json_decode($rawPlanDiscounts, true);
+
+            if (! is_array($planDiscounts)) {
+                throw ValidationException::withMessages([
+                    'reseller_plan_discounts_json' => 'ساختار تخفیف‌های اختصاصی پلن باید JSON معتبر از شناسه پلن‌ها باشد.',
+                ]);
+            }
+
+            foreach ($planDiscounts as $planId => $discount) {
+                if ((! is_string($planId) && ! is_int($planId))
+                    || ! preg_match('/^[A-Za-z0-9_-]{1,64}$/', (string) $planId)
+                    || ! is_array($discount)
+                    || ! in_array($discount['type'] ?? 'percent', ResellerService::DISCOUNT_TYPES, true)
+                    || ! is_numeric($discount['value'] ?? null) || (float) $discount['value'] < 0
+                ) {
+                    throw ValidationException::withMessages([
+                        'reseller_plan_discounts_json' => 'هر تخفیف باید به شکل شناسه پلن: {"type":"percent|fixed","value":عدد} باشد.',
+                    ]);
+                }
+            }
+
+            $data['reseller_plan_discounts'] = $planDiscounts;
+        }
 
         $this->resellers->saveSettings($data);
 
@@ -128,6 +157,28 @@ class AdminResellerController extends Controller
         );
 
         return back()->with('success', 'تخفیف نماینده ذخیره شد.');
+    }
+
+    /** Set whether this representative follows the global coupon switch or overrides it. */
+    public function couponMode(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'reseller' => ['required', 'integer', 'exists:resellers,id'],
+            'mode' => ['required', Rule::in(['default', 'allow', 'deny'])],
+        ]);
+
+        $allowed = match ($data['mode']) {
+            'allow' => true,
+            'deny' => false,
+            default => null,
+        };
+
+        $this->resellers->setCouponMode(
+            Reseller::query()->findOrFail((int) $data['reseller']),
+            $allowed,
+        );
+
+        return back()->with('success', 'وضعیت استفاده از کد تخفیف نماینده ذخیره شد.');
     }
 
     /**

@@ -11,6 +11,7 @@ use App\Services\Payment\PaymentService;
 use App\Services\Plan\PlanService;
 use App\Services\Purchase\ClientProvisioner;
 use App\Services\Purchase\PurchaseService;
+use App\Services\Shop\FlashSaleBotService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
@@ -265,6 +266,7 @@ class PurchaseHandler implements UpdateHandler
         $label = $this->plans->parseType($group);
 
         $text = "فهرست و قیمت سرویس‌های {$deviceCount} کاربره {$label} به شرح لیست زیر است.\n\nلطفاً سرویس مدنظر خود را انتخاب کنید: 👇";
+        $text .= FlashSaleBotService::listBanner(array_column($plans, 'plan'));
 
         $this->render($update, $user, $text, $rows);
     }
@@ -294,14 +296,14 @@ class PurchaseHandler implements UpdateHandler
         $state = $this->state->get($user) ?? [];
 
         $title = (string) ($this->plans->parsePlanTitle((string) ($plan['title'] ?? ''))['text'] ?? '');
-        $price = (string) ($plan['sell_price'] ?? '');
+        $price = number_format($this->purchase->amountDue($state));
 
         $account = (string) ($state['acc'] ?? UserStateService::ACC_NEW);
         $label = $account === UserStateService::ACC_NEW
             ? 'خرید اکانت جدید'
             : 'تمدید اکانت '.$account;
 
-        $text = "📝 اطلاعات اکانت شما\n\n📧 {$label}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
+        $text = "📝 اطلاعات اکانت شما\n\n📧 {$label}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان".$this->purchase->saleLine($state)."\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
 
         $rows = [
             [['text' => '💳 | کارت به کارت', 'callback_data' => 'pay_card:'.$price]],
@@ -328,12 +330,27 @@ class PurchaseHandler implements UpdateHandler
      */
     private function beginCardPayment(TelegramUpdate $update, User $user, string $price): void
     {
+        $state = $this->state->get($user) ?? [];
+        $expectedPrice = $this->purchase->amountDue($state);
+        $callbackPrice = (int) str_replace(',', '', $price);
+
+        if ($expectedPrice <= 0 || $callbackPrice !== $expectedPrice) {
+            $this->telegram->answerCallbackQueryQuietly(
+                $update->callbackId(),
+                '⚠️ قیمت این پلن تغییر کرده است. لطفاً دوباره از ابتدا انتخاب کنید.',
+                true,
+            );
+
+            return;
+        }
+
         $this->purchase->beginCardPayment($user, PaymentMethod::Card->value);
 
-        $text = $this->messages->make('card', ['amount' => $price]);
+        $formattedPrice = number_format($expectedPrice);
+        $text = $this->messages->make('card', ['amount' => $formattedPrice]);
 
         $rows = [
-            [['text' => '🎟 | وارد کردن کد تخفیف', 'callback_data' => 'discount_set:'.$price]],
+            [['text' => '🎟 | وارد کردن کد تخفیف', 'callback_data' => 'discount_set:'.$formattedPrice]],
             [['text' => '❌ | انصراف', 'callback_data' => 'main_menu']],
         ];
 
@@ -385,10 +402,34 @@ class PurchaseHandler implements UpdateHandler
             return;
         }
 
-        // A wallet order is charged the panel price: legacy offered the coupon
-        // inside the card flow only, and stored the plan price for a wallet
-        // payment even when a discounted figure was in state.
-        $amount = (int) str_replace(',', '', (string) ($plan['sell_price'] ?? ''));
+        // The callback must match the server-stored final price, and that price
+        // must still match today's v8 reseller/flash-sale calculation.
+        $amount = $this->purchase->amountDue($state);
+        $callbackAmount = (int) str_replace(',', '', $price);
+
+        if ($amount <= 0 || $callbackAmount !== $amount) {
+            $this->telegram->answerCallbackQueryQuietly(
+                $update->callbackId(),
+                '⚠️ قیمت این پلن تغییر کرده است. لطفاً دوباره از ابتدا انتخاب کنید.',
+                true,
+            );
+
+            return;
+        }
+
+        if (empty($state['coupon_code'])) {
+            $freshPrice = $this->purchase->finalPriceFor($user, $plan)['price'];
+
+            if ($freshPrice !== $amount) {
+                $this->telegram->answerCallbackQueryQuietly(
+                    $update->callbackId(),
+                    '⚠️ قیمت این پلن تغییر کرده است. لطفاً دوباره از ابتدا انتخاب کنید.',
+                    true,
+                );
+
+                return;
+            }
+        }
 
         if ($amount <= 0) {
             $this->telegram->answerCallbackQueryQuietly(
@@ -440,7 +481,7 @@ class PurchaseHandler implements UpdateHandler
                 chatId: $user->chat_id,
                 clientId: $clientId,
                 planId: (string) $plan['id'],
-                price: (string) ($plan['sell_price'] ?? ''),
+                price: number_format($amount),
                 method: PaymentMethod::Wallet,
                 // The order is created undecided, exactly as legacy did, and
                 // the debit is what makes it payable. Provisioning then

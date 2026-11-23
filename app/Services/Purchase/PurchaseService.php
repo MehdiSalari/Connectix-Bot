@@ -10,7 +10,9 @@ use App\Models\Payment;
 use App\Models\User;
 use App\Services\Connectix\ConnectixService;
 use App\Services\Plan\PlanService;
+use App\Services\Resellers\ResellerService;
 use App\Services\Shop\FlashSaleAdminService;
+use App\Services\Shop\FlashSaleBotService;
 use App\Services\User\UserStateService;
 use App\Services\Wallet\WalletService;
 use Illuminate\Database\Eloquent\Collection;
@@ -34,6 +36,7 @@ class PurchaseService
         private readonly UserStateService $state,
         private readonly WalletService $wallets,
         private readonly ConnectixService $connectix,
+        private readonly ResellerService $resellers,
     ) {}
 
     // -----------------------------------------------------------------
@@ -114,7 +117,7 @@ class PurchaseService
 
             $result[] = [
                 'plan' => $plan,
-                'label' => trim($traffic.' • '.$period).' | '.(string) ($plan['sell_price'] ?? '').' تومان',
+                'label' => trim($traffic.' • '.$period).' | '.FlashSaleBotService::listPriceText($plan),
                 'devices' => $devices,
             ];
         }
@@ -158,6 +161,7 @@ class PurchaseService
     public function choosePlan(User $user, array $plan): void
     {
         $state = $this->state->get($user) ?? [];
+        $pricing = $this->finalPriceFor($user, $plan);
 
         $this->state->set($user, [
             'action' => $state['acc'] === UserStateService::ACC_NEW || ! isset($state['acc'])
@@ -167,9 +171,62 @@ class PurchaseService
             'acc' => $state['acc'] ?? UserStateService::ACC_NEW,
             'group' => $state['group'] ?? null,
             'plan' => (string) $plan['id'],
-            'price' => (string) ($plan['sell_price'] ?? ''),
+            'price' => number_format($pricing['price']),
+            'original_price' => number_format($pricing['original']),
+            'sale_id' => $pricing['sale']['id'] ?? null,
+            'sale_ends_at' => $pricing['sale']['ends_at'] ?? null,
             'pay' => null,
         ]);
+    }
+
+    /**
+     * Resolve v8 pricing from the original panel price: reseller discount and
+     * flash sale do not stack; the lower result wins, then coupons may apply.
+     *
+     * @param  array<string, mixed>  $plan
+     * @return array{price: int, original: int, reseller_price: int, sale_price: int, sale: array<string, mixed>|null}
+     */
+    public function finalPriceFor(User $user, array $plan): array
+    {
+        $planId = (string) ($plan['id'] ?? '');
+        $original = max(0, (int) str_replace(',', '', (string) ($plan['sell_price'] ?? 0)));
+        $resellerPrice = $this->resellers->priceForPlan($user, $planId, $original);
+        $sale = FlashSaleAdminService::activeMap([$planId])[$planId] ?? null;
+        [$salePrice] = FlashSaleAdminService::priceWithSale($original, $sale);
+        $salePrice = max(0, (int) $salePrice);
+
+        if ($sale !== null && $salePrice < $original && $salePrice <= $resellerPrice) {
+            return [
+                'price' => $salePrice,
+                'original' => $original,
+                'reseller_price' => $resellerPrice,
+                'sale_price' => $salePrice,
+                'sale' => $sale,
+            ];
+        }
+
+        return [
+            'price' => $resellerPrice,
+            'original' => $original,
+            'reseller_price' => $resellerPrice,
+            'sale_price' => $salePrice,
+            'sale' => null,
+        ];
+    }
+
+    /** The sale line is present only when the sale, rather than reseller pricing, won. */
+    public function saleLine(array $state): string
+    {
+        if (empty($state['sale_id']) || empty($state['sale_ends_at'])) {
+            return '';
+        }
+
+        $remaining = FlashSaleAdminService::remainingText((string) $state['sale_ends_at']);
+        $original = number_format((int) str_replace(',', '', (string) ($state['original_price'] ?? 0)));
+        $final = number_format((int) str_replace(',', '', (string) ($state['price'] ?? 0)));
+
+        return "\n🔥 <b>حراج ویژه</b>: قیمت اصلی <s>{$original}</s> ➜ <b>{$final}</b> تومان"
+            .($remaining !== '' ? "\n⏳ زمان باقی‌مانده تا پایان حراج: <b>{$remaining}</b>" : '');
     }
 
     /**
@@ -202,6 +259,9 @@ class PurchaseService
             'group' => $state['group'] ?? null,
             'plan' => $state['plan'] ?? null,
             'price' => $state['price'] ?? null,
+            'original_price' => $state['original_price'] ?? null,
+            'sale_id' => $state['sale_id'] ?? null,
+            'sale_ends_at' => $state['sale_ends_at'] ?? null,
         ]);
     }
 
@@ -223,27 +283,13 @@ class PurchaseService
     /**
      * The amount that will be stored on the order.
      *
-     * Legacy stored the discounted value formatted with separators when a
-     * coupon had been applied, and the raw panel price otherwise.
-     * Flash sale price is applied at the calculation point (all payment
-     * methods use it) via FlashSaleAdminService::activeMap.
+     * The selected plan's final reseller/flash-sale amount is stored before
+     * payment selection; coupon handlers may replace it with final_price.
      *
      * @param  array<string, mixed>  $state
      */
     public function priceFor(array $state): string
     {
-        // Apply flash sale price at the calculation point
-        if (isset($state['plan'])) {
-            $planId = (string) $state['plan'];
-            $activeMap = FlashSaleAdminService::activeMap([$planId]);
-            if (isset($activeMap[$planId])) {
-                $original = (int) str_replace(',', '', (string) ($state['price'] ?? ''));
-                [$final, $strike] = FlashSaleAdminService::priceWithSale($original, $activeMap[$planId]);
-                // Update state with sale price
-                $state['price'] = (string) $final;
-            }
-        }
-
         if (isset($state['final_price'])) {
             return number_format($this->amountDue($state));
         }

@@ -285,20 +285,16 @@ class RenewHandler implements UpdateHandler
             return;
         }
 
-        $this->state->set($user, [
-            'action' => UserStateService::ACTION_RENEW,
-            'step' => 'plan',
-            'acc' => $account,
-            'group' => $state['group'] ?? null,
-            'plan' => (string) $plan['id'],
-            'price' => (string) ($plan['sell_price'] ?? ''),
-            'pay' => null,
-        ]);
+        // Buy and renew share the same final-price rule: reseller and sale
+        // discounts are calculated independently from the panel price, then
+        // the lower price is retained for every payment method.
+        $this->purchase->choosePlan($user, $plan);
+        $state = $this->state->get($user) ?? [];
 
         $title = (string) ($this->plans->parsePlanTitle((string) ($plan['title'] ?? ''))['text'] ?? '');
-        $price = (string) ($plan['sell_price'] ?? '');
+        $price = number_format($this->purchase->amountDue($state));
 
-        $text = "📝 اطلاعات اکانت شما\n\n📧 تمدید اکانت: {$account}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
+        $text = "📝 اطلاعات اکانت شما\n\n📧 تمدید اکانت: {$account}\n📦 پلن: {$title}\n💰 مبلغ: {$price} تومان".$this->purchase->saleLine($state)."\n\nلطفا روش پرداخت را انتخاب کنید 👇🏻";
 
         $rows = [
             [['text' => '💳 | کارت به کارت', 'callback_data' => 'pay_card:'.$price]],

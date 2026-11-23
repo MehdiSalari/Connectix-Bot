@@ -12,6 +12,7 @@ use App\Services\Loyalty\LoyaltyWebAppService;
 use App\Services\Payment\PaymentService;
 use App\Services\Purchase\ClientProvisioner;
 use App\Services\Purchase\PurchaseService;
+use App\Services\Resellers\ResellerService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\Telegram\TelegramService;
 use App\Services\User\UserStateService;
@@ -38,6 +39,7 @@ class CouponHandler implements UpdateHandler
         private readonly LoyaltyWebAppService $loyalty,
         private readonly PaymentService $payments,
         private readonly PurchaseService $purchase,
+        private readonly ResellerService $resellers,
         private readonly ClientProvisioner $provisioner,
         private readonly MessageFactory $messages,
         private readonly UserStateService $state,
@@ -57,6 +59,12 @@ class CouponHandler implements UpdateHandler
         $state = $this->state->get($user) ?? [];
 
         $code = trim((string) $update->text());
+
+        if (! $this->resellers->couponsAllowed($user)) {
+            $this->reject($user, '🚫 استفاده از کد تخفیف برای حساب نمایندگی شما فعال نیست.', (string) ($state['price'] ?? ''));
+
+            return;
+        }
 
         $loyaltyCode = $this->loyalty->lookup($code);
         if ($loyaltyCode !== null) {

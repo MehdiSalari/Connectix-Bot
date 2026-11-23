@@ -49,6 +49,8 @@ class ResellerService
         'reseller_monthly_quota' => '0',
         'reseller_default_discount_type' => 'percent',
         'reseller_default_discount_value' => '0',
+        'reseller_plan_discounts' => '{}',
+        'reseller_allow_coupons' => '1',
     ];
 
     /** The discount shape a representative (or the default) carries. */
@@ -75,6 +77,8 @@ class ResellerService
      *     reseller_monthly_quota: bool,
      *     reseller_default_discount_type: string,
      *     reseller_default_discount_value: float,
+     *     reseller_plan_discounts: array<string, array{type: string, value: float}>,
+     *     reseller_allow_coupons: bool,
      * }
      */
     public function settings(): array
@@ -90,6 +94,8 @@ class ResellerService
         $type = in_array($stored->get('reseller_default_discount_type'), self::DISCOUNT_TYPES, true)
             ? (string) $stored->get('reseller_default_discount_type')
             : 'percent';
+        $planDiscounts = json_decode((string) $stored->get('reseller_plan_discounts', '{}'), true);
+        $planDiscounts = is_array($planDiscounts) ? $this->normalizePlanDiscounts($planDiscounts) : [];
 
         return $this->settingsResolved = [
             'reseller_min_wallet_balance' => (float) ($stored->get('reseller_min_wallet_balance') ?? '0'),
@@ -104,6 +110,11 @@ class ResellerService
             ),
             'reseller_default_discount_type' => $type,
             'reseller_default_discount_value' => (float) ($stored->get('reseller_default_discount_value') ?? '0'),
+            'reseller_plan_discounts' => $planDiscounts,
+            'reseller_allow_coupons' => filter_var(
+                (string) $stored->get('reseller_allow_coupons', '1'),
+                FILTER_VALIDATE_BOOL,
+            ),
         ];
     }
 
@@ -137,6 +148,11 @@ class ResellerService
                 0.0,
                 (float) ($values['reseller_default_discount_value'] ?? $current['reseller_default_discount_value']),
             ),
+            'reseller_plan_discounts' => json_encode(
+                $this->normalizePlanDiscounts((array) ($values['reseller_plan_discounts'] ?? $current['reseller_plan_discounts'])),
+                JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
+            ),
+            'reseller_allow_coupons' => ! empty($values['reseller_allow_coupons'] ?? $current['reseller_allow_coupons']) ? '1' : '0',
         ];
 
         foreach ($stored as $key => $value) {
@@ -305,12 +321,13 @@ class ResellerService
     // -----------------------------------------------------------------
 
     /**
-     * The discount a representative carries: their own override when one was
-     * saved, the panel default otherwise.
+     * The discount a representative carries: their explicit row override wins;
+     * otherwise use a configured per-plan discount, then the existing global
+     * reseller default when that plan has no specific entry.
      *
      * @return array{type: string, value: float, custom: bool}
      */
-    public function discountFor(Reseller $reseller): array
+    public function discountFor(Reseller $reseller, ?string $planId = null): array
     {
         $notes = trim((string) $reseller->notes);
 
@@ -326,6 +343,18 @@ class ResellerService
                     'type' => (string) $decoded['discount_type'],
                     'value' => (float) $decoded['discount_value'],
                     'custom' => true,
+                ];
+            }
+        }
+
+        if ($planId !== null) {
+            $planDiscount = $this->settings()['reseller_plan_discounts'][$planId] ?? null;
+
+            if (is_array($planDiscount)) {
+                return [
+                    'type' => (string) $planDiscount['type'],
+                    'value' => (float) $planDiscount['value'],
+                    'custom' => false,
                 ];
             }
         }
@@ -355,6 +384,93 @@ class ResellerService
         $reseller->commission_rate = $type === 'fixed' ? 0 : max(0.0, $value);
         $reseller->updated_at = now();
         $reseller->save();
+    }
+
+    /** Apply the configured representative discount to the original panel price. */
+    public function priceForPlan(User $user, string $planId, int $originalPrice): int
+    {
+        try {
+            $reseller = $this->resellerFor((string) $user->chat_id);
+
+            if ($reseller === null || ! $reseller->isActive()) {
+                return max(0, $originalPrice);
+            }
+
+            $discount = $this->discountFor($reseller, $planId);
+            $value = max(0.0, (float) $discount['value']);
+            $price = $discount['type'] === 'percent'
+                ? $originalPrice - ($originalPrice * $value / 100)
+                : $originalPrice - $value;
+
+            return max(0, (int) round($price));
+        } catch (Throwable $exception) {
+            Log::warning('Reseller discount lookup failed; using the original plan price.', [
+                'plan_id' => $planId,
+                'exception' => $exception::class,
+            ]);
+
+            return max(0, $originalPrice);
+        }
+    }
+
+    /** v8: normal users may always use coupons; active resellers follow their override or the global switch. */
+    public function couponsAllowed(User|string $user): bool
+    {
+        $chatId = $user instanceof User ? (string) $user->chat_id : $user;
+        try {
+            $reseller = $this->resellerFor($chatId);
+
+            if ($reseller === null || ! $reseller->isActive()) {
+                return true;
+            }
+
+            if ($reseller->coupon_mode !== null) {
+                return (bool) $reseller->coupon_mode;
+            }
+
+            return $this->settings()['reseller_allow_coupons'];
+        } catch (Throwable) {
+            // v8 treats a reseller lookup failure as no restriction; coupon
+            // validation can still apply its own availability checks.
+            return true;
+        }
+    }
+
+    /** NULL follows the global switch; true/false explicitly allows/blocks this representative. */
+    public function setCouponMode(Reseller $reseller, ?bool $allowed): void
+    {
+        $reseller->coupon_mode = $allowed;
+        $reseller->updated_at = now();
+        $reseller->save();
+    }
+
+    /** @param array<mixed> $discounts
+     * @return array<string, array{type: string, value: float}>
+     */
+    private function normalizePlanDiscounts(array $discounts): array
+    {
+        $normalized = [];
+
+        foreach ($discounts as $planId => $discount) {
+            if (! is_string($planId) && ! is_int($planId)) {
+                continue;
+            }
+
+            $planId = trim((string) $planId);
+            if ($planId === '' || ! preg_match('/^[A-Za-z0-9_-]{1,64}$/', $planId) || ! is_array($discount)) {
+                continue;
+            }
+
+            $type = ($discount['type'] ?? 'percent') === 'fixed' ? 'fixed' : 'percent';
+            $value = $discount['value'] ?? null;
+            if (! is_numeric($value) || (float) $value < 0) {
+                continue;
+            }
+
+            $normalized[$planId] = ['type' => $type, 'value' => (float) $value];
+        }
+
+        return $normalized;
     }
 
     // -----------------------------------------------------------------

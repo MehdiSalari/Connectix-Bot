@@ -43,6 +43,9 @@ return new class extends Migration
 
     private function createResellers(): void
     {
+        if (Schema::hasTable('resellers')) {
+            return;
+        }
         Schema::create('resellers', function (Blueprint $table): void {
             $table->id();
             $table->integer('user_id')->nullable();
@@ -68,6 +71,9 @@ return new class extends Migration
 
     private function createResellerRequests(): void
     {
+        if (Schema::hasTable('reseller_requests')) {
+            return;
+        }
         Schema::create('reseller_requests', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id');
@@ -83,6 +89,9 @@ return new class extends Migration
 
     private function createResellerReferrals(): void
     {
+        if (Schema::hasTable('reseller_referrals')) {
+            return;
+        }
         Schema::create('reseller_referrals', function (Blueprint $table): void {
             $table->id();
             $table->integer('reseller_id');
@@ -94,6 +103,9 @@ return new class extends Migration
 
     private function createResellerCommissions(): void
     {
+        if (Schema::hasTable('reseller_commissions')) {
+            return;
+        }
         Schema::create('reseller_commissions', function (Blueprint $table): void {
             $table->id();
             $table->integer('reseller_id');
@@ -110,6 +122,9 @@ return new class extends Migration
 
     private function createResellerPayouts(): void
     {
+        if (Schema::hasTable('reseller_payouts')) {
+            return;
+        }
         Schema::create('reseller_payouts', function (Blueprint $table): void {
             $table->id();
             $table->integer('reseller_id');
@@ -129,6 +144,9 @@ return new class extends Migration
 
     private function createPaymentCards(): void
     {
+        if (Schema::hasTable('payment_cards')) {
+            return;
+        }
         Schema::create('payment_cards', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id', 64);
@@ -140,6 +158,9 @@ return new class extends Migration
 
     private function createFlashSales(): void
     {
+        if (Schema::hasTable('flash_sales')) {
+            return;
+        }
         Schema::create('flash_sales', function (Blueprint $table): void {
             $table->id();
             $table->string('plan_id', 64);
@@ -157,6 +178,9 @@ return new class extends Migration
 
     private function createTransactionsAuditLog(): void
     {
+        if (Schema::hasTable('transactions_audit_log')) {
+            return;
+        }
         Schema::create('transactions_audit_log', function (Blueprint $table): void {
             $table->id();
             $table->integer('payment_id')->nullable();

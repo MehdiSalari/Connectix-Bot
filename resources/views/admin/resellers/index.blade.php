@@ -87,6 +87,7 @@
                     <th>سهمیهٔ تست رایگان</th>
                     <th>مصرف</th>
                     <th>تخفیف</th>
+                    <th>کد تخفیف</th>
                     <th></th>
                 </tr>
             </thead>
@@ -142,6 +143,18 @@
                                 <span class="muted">—</span>
                             @endif
                         </td>
+                        <td>
+                            <form method="post" action="{{ route('admin.resellers.coupon-mode') }}" class="inline-form row">
+                                @csrf
+                                <input type="hidden" name="reseller" value="{{ $reseller->id }}">
+                                <select name="mode" aria-label="اجازهٔ استفاده از کد تخفیف">
+                                    <option value="default" {{ $reseller->coupon_mode === null ? 'selected' : '' }}>پیش‌فرض</option>
+                                    <option value="allow" {{ $reseller->coupon_mode === true ? 'selected' : '' }}>مجاز</option>
+                                    <option value="deny" {{ $reseller->coupon_mode === false && $reseller->coupon_mode !== null ? 'selected' : '' }}>غیرمجاز</option>
+                                </select>
+                                <button type="submit" class="btn ghost sm">ذخیره</button>
+                            </form>
+                        </td>
                         <td class="cell-actions">
                             <form method="post" action="{{ route('admin.resellers.quota') }}" class="inline-form row">
                                 @csrf
@@ -172,7 +185,7 @@
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="8" class="muted">نماینده‌ای یافت نشد.</td></tr>
+                    <tr><td colspan="9" class="muted">نماینده‌ای یافت نشد.</td></tr>
                 @endforelse
             </tbody>
         </table>
@@ -225,6 +238,19 @@
                            min="0" step="0.01" value="{{ old('reseller_default_discount_value', $settings['reseller_default_discount_value'] + 0) }}">
                     <p class="hint">برای نمایندگانی که تخفیف اختصاصی ندارند اعمال می‌شود. کاربران عادی همچنان فقط یک تست می‌گیرند.</p>
                 </div>
+            </div>
+            <div>
+                <input type="hidden" name="reseller_allow_coupons" value="0">
+                <label class="check">
+                    <input type="checkbox" name="reseller_allow_coupons" value="1" {{ $settings['reseller_allow_coupons'] ? 'checked' : '' }}>
+                    استفاده از کد تخفیف برای نمایندگان به‌صورت پیش‌فرض مجاز باشد
+                </label>
+                <p class="hint">کاربران عادی همیشه می‌توانند از کد تخفیف استفاده کنند؛ این تنظیم فقط نمایندگان فعال را کنترل می‌کند.</p>
+            </div>
+            <div>
+                <label for="reseller-plan-discounts">تخفیف اختصاصی بر اساس شناسه پلن (JSON)</label>
+                <textarea id="reseller-plan-discounts" name="reseller_plan_discounts_json" rows="5" class="ltr" spellcheck="false">{{ old('reseller_plan_discounts_json', json_encode($settings['reseller_plan_discounts'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) }}</textarea>
+                <p class="hint">نمونه: {"11":{"type":"percent","value":15},"12":{"type":"fixed","value":20000}}. برای هر پلن، تخفیف نماینده از قیمت اصلی محاسبه می‌شود؛ سپس قیمت کمتر بین تخفیف نماینده و حراج انتخاب می‌شود. تخفیف کوپن در مرحلهٔ بعد اعمال می‌شود.</p>
             </div>
             <button type="submit">ذخیره تنظیمات</button>
         </form>

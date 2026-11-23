@@ -31,6 +31,7 @@ class Reseller extends Model
             'balance' => 'decimal:2',
             'total_earned' => 'decimal:2',
             'test_used' => 'integer',
+            'coupon_mode' => 'boolean',
         ];
     }
 

@@ -10,13 +10,17 @@ use App\Enums\WalletOperation;
 use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Models\Client;
+use App\Models\FlashSale;
 use App\Models\LoyaltyRedemption;
 use App\Models\Panel;
+use App\Models\PanelSetting;
 use App\Models\Payment;
+use App\Models\Reseller;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use App\Services\Plan\PlanService;
+use App\Services\Purchase\PurchaseService;
 use App\Services\Telegram\MessageFactory;
 use App\Services\User\UserStateService;
 use App\Services\Wallet\WalletService;
@@ -205,6 +209,44 @@ class PurchaseFlowTest extends TestCase
         $this->app->make(WalletService::class)->create((string) $chatId, $balance);
 
         return $user;
+    }
+
+    private function makeReseller(User $user, array $overrides = []): Reseller
+    {
+        return Reseller::query()->create(array_merge([
+            'chat_id' => (string) $user->chat_id,
+            'ref_code' => 'rep_'.uniqid(),
+            'status' => 'ACTIVE',
+            'commission_rate' => '0',
+            'balance' => '0',
+            'total_earned' => '0',
+            'test_used' => 0,
+        ], $overrides));
+    }
+
+    private function setResellerSettings(array $values): void
+    {
+        foreach ($values as $key => $value) {
+            PanelSetting::query()->updateOrCreate(
+                ['setting_key' => $key],
+                ['setting_value' => is_array($value) ? json_encode($value) : (string) $value],
+            );
+        }
+    }
+
+    private function createSale(string $planId, string $type, int $value): FlashSale
+    {
+        $now = now('Asia/Tehran');
+
+        return FlashSale::query()->create([
+            'plan_id' => $planId,
+            'plan_title' => 'Test plan',
+            'discount_type' => $type,
+            'discount_value' => $value,
+            'starts_at' => $now->copy()->subHour()->format('Y-m-d H:i:s'),
+            'ends_at' => $now->copy()->addHour()->format('Y-m-d H:i:s'),
+            'is_active' => true,
+        ]);
     }
 
     private function makeClient(User $user, string $id = 'local-uuid', string $username = 'acme-user'): Client
@@ -453,6 +495,92 @@ class PurchaseFlowTest extends TestCase
         );
     }
 
+    public function test_the_plan_menu_shows_the_active_flash_sale_banner_and_price(): void
+    {
+        $this->createSale('11', 'percent', 20);
+        $user = $this->makeUser();
+
+        $this->app->make(PurchaseHandler::class)->handle($this->press('buy_group:default'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('buy_count:1'), $user);
+
+        $this->assertStringContainsString('حراج ویژه فعال است', $this->lastMessage());
+        $this->assertStringContainsString('̶', $this->lastKeyboard()[0][0]['text']);
+        $this->assertStringContainsString('96,000 تومان 🔥', $this->lastKeyboard()[0][0]['text']);
+    }
+
+    public function test_the_lower_of_reseller_discount_and_flash_sale_wins_without_stacking(): void
+    {
+        $user = $this->makeUser();
+        $this->makeReseller($user);
+        $this->setResellerSettings([
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 25]],
+        ]);
+        $this->createSale('11', 'percent', 20);
+
+        $this->walkToPayment($user);
+
+        $state = $this->state($user);
+        $this->assertSame('90,000', $state['price']);
+        $this->assertSame(90_000, app(PurchaseService::class)->amountDue($state));
+        $this->assertSame('', app(PurchaseService::class)->saleLine($state), 'the reseller discount beats the sale');
+    }
+
+    public function test_the_flash_sale_wins_when_its_price_is_lower_than_reseller_pricing(): void
+    {
+        $user = $this->makeUser();
+        $this->makeReseller($user);
+        $this->setResellerSettings([
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 10]],
+        ]);
+        $this->createSale('11', 'percent', 30);
+
+        $this->walkToPayment($user);
+
+        $state = $this->state($user);
+        $this->assertSame('84,000', $state['price']);
+        $this->assertStringContainsString('84,000', app(PurchaseService::class)->saleLine($state));
+    }
+
+    public function test_existing_reseller_discount_override_precedes_plan_and_global_defaults(): void
+    {
+        $user = $this->makeUser();
+        $this->makeReseller($user, [
+            'notes' => json_encode(['discount_type' => 'fixed', 'discount_value' => 15000]),
+        ]);
+        $this->setResellerSettings([
+            'reseller_default_discount_type' => 'percent',
+            'reseller_default_discount_value' => '5',
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 25]],
+        ]);
+
+        $this->walkToPayment($user);
+
+        $this->assertSame('105,000', $this->state($user)['price']);
+    }
+
+    public function test_plan_discount_overrides_global_default_and_global_default_is_fallback(): void
+    {
+        $planDiscounted = $this->makeUser(0, 555);
+        $this->makeReseller($planDiscounted);
+        $this->setResellerSettings([
+            'reseller_default_discount_type' => 'percent',
+            'reseller_default_discount_value' => '5',
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 25]],
+        ]);
+        $this->walkToPayment($planDiscounted);
+        $this->assertSame('90,000', $this->state($planDiscounted)['price']);
+
+        $defaultDiscounted = $this->makeUser(0, 556);
+        $this->makeReseller($defaultDiscounted);
+        $this->setResellerSettings([
+            'reseller_default_discount_type' => 'percent',
+            'reseller_default_discount_value' => '5',
+            'reseller_plan_discounts' => [],
+        ]);
+        $this->walkToPayment($defaultDiscounted);
+        $this->assertSame('114,000', $this->state($defaultDiscounted)['price']);
+    }
+
     public function test_a_device_count_without_plans_is_refused(): void
     {
         $user = $this->makeUser();
@@ -505,7 +633,7 @@ class PurchaseFlowTest extends TestCase
         ], $this->labels($this->lastKeyboard()));
     }
 
-    public function test_a_tampered_price_in_the_callback_is_ignored(): void
+    public function test_a_tampered_price_in_the_callback_is_rejected(): void
     {
         $user = $this->makeUser(250_000);
 
@@ -516,10 +644,22 @@ class PurchaseFlowTest extends TestCase
         // The button claims one Toman.
         $this->app->make(PurchaseHandler::class)->handle($this->press('pay_wallet:1'), $user);
 
-        $payment = Payment::query()->first();
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertSame(250_000, app(WalletService::class)->balance($user->chat_id));
+        $this->assertStringContainsString('قیمت این پلن تغییر کرده است', $this->lastAlert());
+    }
 
-        $this->assertNotNull($payment);
-        $this->assertSame('120,000', $payment->price);
+    public function test_wallet_checkout_refuses_when_the_final_price_changes_after_plan_selection(): void
+    {
+        $user = $this->makeUser(250_000);
+        $this->walkToPayment($user);
+        $this->createSale('11', 'percent', 20);
+
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_wallet:120,000'), $user);
+
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertSame(250_000, app(WalletService::class)->balance($user->chat_id));
+        $this->assertStringContainsString('قیمت این پلن تغییر کرده است', $this->lastAlert());
     }
 
     // -----------------------------------------------------------------
@@ -643,6 +783,61 @@ class PurchaseFlowTest extends TestCase
             'کد تخفیف با موفقیت اعمال شد',
             implode("\n", $this->sentMessages()),
         );
+    }
+
+    public function test_active_reseller_coupon_override_blocks_coupon_codes(): void
+    {
+        $this->fakeCoupons([[
+            'coupon_code' => 'SAVE10', 'is_active' => true, 'is_applied_to_all_plans' => true,
+            'per_cent' => 10, 'start_date_text' => null, 'end_date_text' => null,
+        ]]);
+        $user = $this->makeUser();
+        $this->makeReseller($user, ['coupon_mode' => false]);
+
+        $this->walkToPayment($user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('SAVE10'), $user);
+
+        $this->assertSame(UserStateService::ACTION_DISCOUNT, $this->state($user)['action']);
+        $this->assertStringContainsString('برای حساب نمایندگی', $this->lastMessage());
+        $this->assertSame(0, $this->state($user)['final_price'] ?? 0);
+    }
+
+    public function test_global_coupon_switch_blocks_active_resellers_without_an_override(): void
+    {
+        $this->fakeCoupons([[
+            'coupon_code' => 'SAVE10', 'is_active' => true, 'is_applied_to_all_plans' => true,
+            'per_cent' => 10, 'start_date_text' => null, 'end_date_text' => null,
+        ]]);
+        $this->setResellerSettings(['reseller_allow_coupons' => '0']);
+        $user = $this->makeUser();
+        $this->makeReseller($user, ['coupon_mode' => null]);
+
+        $this->walkToPayment($user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('SAVE10'), $user);
+
+        $this->assertSame(UserStateService::ACTION_DISCOUNT, $this->state($user)['action']);
+        $this->assertStringContainsString('برای حساب نمایندگی', $this->lastMessage());
+    }
+
+    public function test_normal_user_can_use_coupon_when_global_reseller_coupon_switch_is_off(): void
+    {
+        $this->fakeCoupons([[
+            'coupon_code' => 'SAVE10', 'is_active' => true, 'is_applied_to_all_plans' => true,
+            'per_cent' => 10, 'start_date_text' => null, 'end_date_text' => null,
+        ]]);
+        $this->setResellerSettings(['reseller_allow_coupons' => '0']);
+        $user = $this->makeUser();
+
+        $this->walkToPayment($user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_card:120,000'), $user);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('discount_set:120,000'), $user);
+        $this->app->make(CouponHandler::class)->handle($this->text('SAVE10'), $user);
+
+        $this->assertSame(108_000, $this->state($user)['final_price']);
     }
 
     public function test_a_loyalty_percentage_voucher_is_owner_checked_and_applied_to_checkout(): void
@@ -770,6 +965,24 @@ class PurchaseFlowTest extends TestCase
         $this->assertSame('acme-user', Client::query()->firstOrFail()->username);
         $this->assertStringContainsString('اکانت شما با موفقیت ایجاد شد.', $this->lastMessage());
         $this->assertSame([], $this->state($user), 'the flow is finished, so the state is cleared');
+    }
+
+    public function test_wallet_order_and_debit_use_the_reseller_final_price(): void
+    {
+        $user = $this->makeUser(500_000);
+        $this->makeReseller($user);
+        $this->setResellerSettings([
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 25]],
+        ]);
+
+        $this->walkToPayment($user);
+        $this->assertSame('90,000', $this->state($user)['price']);
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_wallet:90,000'), $user);
+
+        $payment = Payment::query()->firstOrFail();
+        $this->assertSame('90,000', $payment->price);
+        $this->assertSame(410_000, app(WalletService::class)->balance($user->chat_id));
+        $this->assertSame('90000', (string) WalletTransaction::query()->firstOrFail()->amount);
     }
 
     public function test_a_wallet_payment_deletes_the_menu_message(): void
@@ -1128,6 +1341,30 @@ class PurchaseFlowTest extends TestCase
             '🏡 | خانه|main_menu',
             '↪️ | بازگشت|renew_acc:acme-user',
         ], $this->labels($this->lastKeyboard()));
+    }
+
+    public function test_renewal_uses_the_same_reseller_and_sale_minimum_price_calculation(): void
+    {
+        $user = $this->makeUser(500_000);
+        $this->makeReseller($user);
+        $this->setResellerSettings([
+            'reseller_plan_discounts' => ['11' => ['type' => 'percent', 'value' => 25]],
+        ]);
+        $this->createSale('11', 'percent', 20);
+        $this->makeClient($user);
+
+        $handler = $this->app->make(RenewHandler::class);
+        $handler->handle($this->press('renew_acc:acme-user'), $user);
+        $handler->handle($this->press('renew_plan:(1x) Unlimited-1M'), $user);
+
+        $this->assertSame('90,000', $this->state($user)['price']);
+        $this->assertSame('pay_wallet:90,000', $this->lastKeyboard()[1][0]['callback_data']);
+
+        $this->app->make(PurchaseHandler::class)->handle($this->press('pay_wallet:90,000'), $user);
+        $payment = Payment::query()->firstOrFail();
+        $this->assertSame('90,000', $payment->price);
+        $this->assertSame('local-uuid', $payment->client_id);
+        $this->assertSame(410_000, app(WalletService::class)->balance($user->chat_id));
     }
 
     public function test_a_renewal_plan_that_left_the_catalogue_is_refused(): void
