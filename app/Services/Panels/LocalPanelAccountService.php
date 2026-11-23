@@ -65,7 +65,7 @@ class LocalPanelAccountService
     }
 
     /** @return array{client_id: string} */
-    public function create(string $planId, string|int $chatId = '', ?int $paymentId = null): array
+    public function create(string $planId, string|int $chatId = '', ?int $paymentId = null, ?string $reservedUsername = null): array
     {
         $plan = $this->resolvePlan($planId);
 
@@ -81,7 +81,10 @@ class LocalPanelAccountService
             throw new PanelDriverException('پنل محلی این پلن غیرفعال یا حذف شده است.', 409);
         }
 
-        $username = $this->newUsername();
+        $username = $reservedUsername ?? $this->newUsername();
+        if (! preg_match('/^[A-Za-z0-9_-]{1,80}$/', $username)) {
+            throw new PanelDriverException('نام کاربری رزروشده معتبر نیست.', 422);
+        }
         $driver = $this->panels->accountDriver((int) $panel->id);
         try {
             $remote = $driver->create(

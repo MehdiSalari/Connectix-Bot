@@ -183,6 +183,7 @@ class PanelLifecycleDriversTest extends TestCase
 
         $driver = new PasarGuardDriver($this->panel('pasarguard', ['group_ids' => '3']));
         $this->assertTrue($driver->testConnection()['ok']);
+        $this->assertStringContainsString('محدودیت تعداد دستگاه/HWID', $driver->testConnection()['msg']);
         $this->assertSame('42-local-user', $driver->create('local-user', 30, 10, 2, 'test'));
         $account = $driver->get('42-local-user');
         $this->assertSame('active', $account['status']);
@@ -196,6 +197,13 @@ class PanelLifecycleDriversTest extends TestCase
 
         Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user'));
         Http::assertSent(fn (HttpRequest $request): bool => $request->hasHeader('X-Api-Key', 'panel-secret'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user') && ($request->data()['group_ids'] ?? null) === [3] && ! array_key_exists('devices', $request->data()));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'GET' && str_ends_with($request->url(), '/api/user/by-id/42'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/api/user/by-id/42') && ($request->data()['status'] ?? null) === 'disabled');
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/api/user/by-id/42') && ($request->data()['data_limit'] ?? null) === 200);
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user/by-id/42/reset'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user/by-id/42/revoke_sub'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'DELETE' && str_ends_with($request->url(), '/api/user/by-id/42'));
     }
 
     public function test_panel_mutation_transport_errors_are_marked_ambiguous_but_4xx_are_definite(): void
@@ -209,6 +217,116 @@ class PanelLifecycleDriversTest extends TestCase
         $this->assertTrue($timeout->ambiguous);
         $this->assertFalse($definite->ambiguous);
         $this->assertFalse($readOnly->ambiguous);
+    }
+
+    public function test_pasarguard_falls_back_only_for_missing_routes_and_returns_null_for_a_missing_user(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/user/by-id/42' || $path === '/api/user/by-username/local-user') {
+                return Http::response(['detail' => 'Not Found'], 404);
+            }
+            if ($path === '/api/user/local-user') {
+                return Http::response(['username' => 'local-user', 'status' => 'active', 'expire' => time() + 3600], 200);
+            }
+            if ($path === '/api/user/by-id/43') {
+                return Http::response(['detail' => 'User not found'], 404);
+            }
+            if ($path === '/api/user/missing-user') {
+                return Http::response(['detail' => 'User not found'], 404);
+            }
+
+            return Http::response([], 200);
+        });
+
+        $driver = new PasarGuardDriver($this->panel('pasarguard'));
+        $this->assertSame('local-user', $driver->get('42-local-user')['username']);
+        $missingDriver = new PasarGuardDriver($this->panel('pasarguard'));
+        $this->assertNull($missingDriver->get('43-missing-user'));
+
+        Http::assertSent(fn (HttpRequest $request): bool => parse_url($request->url(), PHP_URL_PATH) === '/api/user/local-user');
+        Http::assertSent(fn (HttpRequest $request): bool => parse_url($request->url(), PHP_URL_PATH) === '/api/user/by-id/43');
+        $missingUserFallbacks = Http::recorded()->filter(fn ($record): bool => str_contains($record[0]->url(), '/api/user/by-username/missing-user') || str_contains($record[0]->url(), '/api/user/missing-user'));
+        $this->assertCount(0, $missingUserFallbacks, 'A real missing-user response must not be mistaken for a missing route.');
+    }
+
+    public function test_pasarguard_ambiguous_renew_reset_is_propagated_for_manual_review(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/admin/token') {
+                return Http::response(['access_token' => 'token'], 200);
+            }
+            if ($path === '/api/user/by-id/42' && $request->method() === 'GET') {
+                return Http::response(['id' => 42, 'username' => 'local-user', 'status' => 'active', 'used_traffic' => 0, 'data_limit' => 100, 'expire' => time() + 86400], 200);
+            }
+            if ($path === '/api/user/by-id/42/reset' && $request->method() === 'POST') {
+                return Http::response(['detail' => 'upstream timeout'], 500);
+            }
+
+            return Http::response([], 200);
+        });
+
+        try {
+            (new PasarGuardDriver($this->panel('pasarguard')))->renew('42-local-user', 30, 20, 2, 'renewed');
+            $this->fail('An ambiguous PasarGuard reset must be propagated for manual review.');
+        } catch (PanelDriverException $exception) {
+            $this->assertTrue($exception->ambiguous);
+            $this->assertStringContainsString('بررسی دستی', $exception->getMessage());
+        }
+
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT' && str_contains($request->url(), '/api/user/by-id/42'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user/by-id/42/reset'));
+    }
+
+    public function test_pasarguard_definite_renew_reset_rejection_remains_best_effort_like_v8(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/admin/token') {
+                return Http::response(['access_token' => 'token'], 200);
+            }
+            if ($path === '/api/user/by-id/42' && $request->method() === 'GET') {
+                return Http::response(['id' => 42, 'username' => 'local-user', 'status' => 'active', 'expire' => time() + 86400], 200);
+            }
+            if ($path === '/api/user/by-id/42/reset' && $request->method() === 'POST') {
+                return Http::response(['detail' => 'reset rejected'], 422);
+            }
+
+            return Http::response([], 200);
+        });
+
+        (new PasarGuardDriver($this->panel('pasarguard')))->renew('42-local-user', 30, 20, 2, 'renewed');
+
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/api/user/by-id/42'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user/by-id/42/reset'));
+    }
+
+    public function test_ambiguous_renew_reset_post_is_propagated_after_confirmed_account_update(): void
+    {
+        Http::fake(function (HttpRequest $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/admin/token') {
+                return Http::response(['access_token' => 'token'], 200);
+            }
+            if ($path === '/api/user/local-user' && $request->method() === 'GET') {
+                return Http::response(['username' => 'local-user', 'status' => 'active', 'used_traffic' => 0, 'data_limit' => 100, 'expire' => time() + 86400], 200);
+            }
+            if ($path === '/api/user/local-user/reset' && $request->method() === 'POST') {
+                return Http::response(['error' => 'upstream timeout'], 500);
+            }
+
+            return Http::response([], 200);
+        });
+
+        try {
+            (new MarzbanDriver($this->panel('marzban')))->renew('local-user', 30, 20, 2, 'renewed');
+            $this->fail('An ambiguous reset POST must be propagated for manual review.');
+        } catch (PanelDriverException $exception) {
+            $this->assertTrue($exception->ambiguous);
+        }
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/api/user/local-user'));
+        Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/api/user/local-user/reset'));
     }
 
     public function test_panel_node_service_only_exposes_account_drivers_that_implement_lifecycle(): void

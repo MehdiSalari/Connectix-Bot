@@ -9,6 +9,7 @@ use App\Models\LocalPlan;
 use App\Models\Panel;
 use App\Services\Local\LocalUserService;
 use App\Services\Panels\PanelNodeService;
+use App\Services\Panels\PlanPanelService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -21,15 +22,14 @@ use Illuminate\View\View;
  * id), local services listed per panel, create-service fed by the local plan
  * list, and the attach form for an account that already exists on a panel.
  *
- * WAVE 3 SCOPE: everything here operates on local rows. The account
- * provisioning on the remote VPN panel (and the Telegram notification)
- * arrives with wave 4.
+ * Admin local account lifecycle and its operator reconciliation surface.
  */
 class AdminLocalServiceController extends Controller
 {
     public function __construct(
         private readonly LocalUserService $locals,
         private readonly PanelNodeService $panels,
+        private readonly PlanPanelService $planPanels,
     ) {}
 
     public function index(Request $request): View
@@ -55,6 +55,7 @@ class AdminLocalServiceController extends Controller
             'page' => $page,
             'perPage' => 25,
             'users' => $filters['q'] !== '' ? $this->locals->searchUsers($filters['q']) : [],
+            'manualOperations' => $this->locals->manualReviewOperations(),
         ]);
     }
 
@@ -106,9 +107,17 @@ class AdminLocalServiceController extends Controller
         ]);
     }
 
+    public function liveStatus(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'client_id' => ['required', 'string', 'max:100'],
+        ]);
+
+        return response()->json($this->locals->liveStatus($validated['client_id']));
+    }
+
     /**
-     * Create a service for a user from a local plan. Local rows only in
-     * wave 3 (panel provisioning is wave 4).
+     * Create a service for a user from a local plan and provision its panel account.
      */
     public function createService(Request $request): RedirectResponse
     {
@@ -117,6 +126,7 @@ class AdminLocalServiceController extends Controller
             'plan_id' => ['required', 'integer', 'min:1'],
             'charge_wallet' => ['nullable', 'boolean'],
             'note' => ['nullable', 'string', 'max:255'],
+            'request_key' => ['required', 'uuid'],
         ]);
 
         $plan = LocalPlan::query()->find((int) $validated['plan_id']);
@@ -131,6 +141,7 @@ class AdminLocalServiceController extends Controller
             [
                 'charge_wallet' => (bool) ($validated['charge_wallet'] ?? false),
                 'note' => (string) ($validated['note'] ?? ''),
+                'request_key' => $validated['request_key'],
             ],
         );
 
@@ -163,6 +174,7 @@ class AdminLocalServiceController extends Controller
             'client_id' => ['required', 'string', 'max:100'],
             'plan_id' => ['required', 'integer', 'min:1'],
             'charge_wallet' => ['nullable', 'boolean'],
+            'request_key' => ['required', 'uuid'],
         ]);
 
         $plan = LocalPlan::query()->find((int) $validated['plan_id']);
@@ -175,6 +187,7 @@ class AdminLocalServiceController extends Controller
             $validated['client_id'],
             $plan,
             (bool) ($validated['charge_wallet'] ?? false),
+            $validated['request_key'],
         );
 
         return back()->with($result['ok'] ? 'success' : 'error', $result['msg']);
@@ -185,9 +198,10 @@ class AdminLocalServiceController extends Controller
         $validated = $request->validate([
             'client_id' => ['required', 'string', 'max:100'],
             'enabled' => ['required', 'boolean'],
+            'request_key' => ['required', 'uuid'],
         ]);
 
-        $result = $this->locals->setEnabled($validated['client_id'], (bool) $validated['enabled']);
+        $result = $this->locals->setEnabled($validated['client_id'], (bool) $validated['enabled'], $validated['request_key']);
 
         return back()->with($result['ok'] ? 'success' : 'error', $result['msg']);
     }
@@ -196,24 +210,42 @@ class AdminLocalServiceController extends Controller
     {
         $validated = $request->validate([
             'client_id' => ['required', 'string', 'max:100'],
+            'request_key' => ['required', 'uuid'],
         ]);
 
-        $result = $this->locals->resetTraffic($validated['client_id']);
+        $result = $this->locals->resetTraffic($validated['client_id'], $validated['request_key']);
 
         return back()->with($result['ok'] ? 'success' : 'error', $result['msg']);
     }
 
     /**
-     * Soft-delete a service: the row is flagged is_deleted and stays, so
-     * history keeps its references.
+     * Delete the panel account and retain a local tombstone for history.
      */
     public function destroy(Request $request): RedirectResponse
     {
         $validated = $request->validate([
             'client_id' => ['required', 'string', 'max:100'],
+            'request_key' => ['required', 'uuid'],
         ]);
 
-        $result = $this->locals->delete($validated['client_id']);
+        $result = $this->locals->delete($validated['client_id'], $validated['request_key']);
+
+        return back()->with($result['ok'] ? 'success' : 'error', $result['msg']);
+    }
+
+    public function resolveOperation(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'operation_id' => ['required', 'integer', 'min:1'],
+            'resolution' => ['required', 'in:confirm_success,confirm_absent'],
+            'client_id' => ['nullable', 'string', 'max:100'],
+        ]);
+        $result = $this->locals->resolveManualOperation(
+            (int) $validated['operation_id'],
+            $validated['resolution'],
+            $validated['client_id'] ?? null,
+            (int) ($request->user('admin')?->id ?? 0),
+        );
 
         return back()->with($result['ok'] ? 'success' : 'error', $result['msg']);
     }
@@ -228,6 +260,7 @@ class AdminLocalServiceController extends Controller
     {
         return collect($this->panels->listPlans())
             ->filter(fn (array $plan): bool => $plan['is_active'] && $plan['panel_active'])
+            ->reject(fn (array $plan): bool => $this->planPanels->isBundlePlan((int) $plan['id']))
             ->map(fn (array $plan): array => [
                 'id' => (int) $plan['id'],
                 'title' => $this->panels->planTitle($plan),

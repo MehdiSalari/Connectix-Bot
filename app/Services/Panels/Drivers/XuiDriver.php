@@ -306,8 +306,13 @@ class XuiDriver implements PanelLifecycleDriverInterface
 
         try {
             $this->request('POST', '/panel/api/inbounds/'.$this->inboundId().'/resetClientTraffic/'.rawurlencode($remote));
-        } catch (\Throwable $e) {
-            Log::warning('3x-ui traffic reset failed after a confirmed renewal.', ['username' => $remote, 'error' => $e->getMessage()]);
+        } catch (PanelDriverException $exception) {
+            if ($exception->ambiguous) {
+                throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در 3x-ui نامشخص است؛ بررسی دستی لازم است.', $exception->getCode(), true, $exception->responseBody);
+            }
+            Log::warning('3x-ui traffic reset was definitely rejected after a confirmed renewal.', ['username' => $remote, 'status' => $exception->getCode()]);
+        } catch (\Throwable $exception) {
+            throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در 3x-ui نامشخص است؛ بررسی دستی لازم است.', 500, true);
         }
     }
 

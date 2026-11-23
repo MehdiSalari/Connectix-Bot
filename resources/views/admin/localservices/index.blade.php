@@ -5,8 +5,36 @@
 
     <div class="page-header">
         <h1>{{ $title }}</h1>
-        <p class="page-desc">کاربران مستقل (بدون اشتراک Connectix) و سرویس‌های محلی‌شان. سرویس از روی پلن ساخته می‌شود (موجودی کیف پول در صورت درخواست کسر می‌شود). تامین اکانت روی پنل VPN در ویو ۴ پیاده‌سازی می‌شود.</p>
+        <p class="page-desc">مدیریت کاربران مستقل و اکانت‌های پنل VPN؛ عملیات نامشخص تا بررسی ادمین قفل می‌شوند.</p>
     </div>
+
+    @if (count($manualOperations))
+        <div class="card mt-4">
+            <div class="card-header"><h3>عملیات نیازمند بررسی دستی ({{ count($manualOperations) }})</h3></div>
+            <div class="card-body">
+                <p class="text-muted">پیش از انتخاب نتیجه، خود عملیات را در پنل بررسی کنید (برای تمدید، تاریخ/پلن؛ برای فعال‌سازی، وضعیت؛ برای ریست، مصرف صفر؛ برای حذف، نبود اکانت). GET فقط وجود اکانت و وضعیت قابل مشاهده را کنترل می‌کند؛ هیچ عملیات تغییردهنده‌ای دوباره ارسال نمی‌شود.</p>
+                @foreach ($manualOperations as $operation)
+                    <div class="border rounded p-3 mb-3">
+                        <div><strong>#{{ $operation->id }} — {{ $operation->operation }}</strong> <span class="badge badge-warning">{{ $operation->state }}</span></div>
+                        <div class="text-muted">{{ $operation->client_id ?? ('نام رزروشده: '.($operation->username ?? 'نامشخص')) }} · {{ $operation->chat_id ?? 'بدون کاربر' }}</div>
+                        <p>{{ $operation->error }}</p>
+                        <form method="POST" action="{{ route('admin.localservices.operations.resolve') }}" class="form-inline">
+                            @csrf
+                            <input type="hidden" name="operation_id" value="{{ $operation->id }}">
+                            <input type="text" name="client_id" class="form-input" value="{{ $operation->client_id }}" placeholder="Client ID تأییدشده" style="max-width:260px">
+                            @if ($operation->operation === 'delete')
+                                <button type="submit" name="resolution" value="confirm_success" class="btn btn-primary">تأیید حذف اکانت</button>
+                                <button type="submit" name="resolution" value="confirm_absent" class="btn btn-secondary" onclick="return confirm('وجود اکانت را در پنل بررسی و تأیید کرده‌اید؟')">تأیید باقی‌بودن اکانت</button>
+                            @else
+                                <button type="submit" name="resolution" value="confirm_success" class="btn btn-primary">تأیید اجرای عملیات پس از بررسی پنل</button>
+                                <button type="submit" name="resolution" value="confirm_absent" class="btn btn-secondary" onclick="return confirm('اجرا نشدن عملیات را در پنل بررسی و تأیید کرده‌اید؟')">تأیید اجرا نشدن</button>
+                            @endif
+                        </form>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
 
     {{-- FILTERS / SEARCH --}}
     <div class="card">
@@ -124,6 +152,7 @@
                                 </td>
                                 <td>
                                     <div class="btn-group-sm">
+                                        <button type="button" class="btn btn-sm btn-info" data-live-client="{{ $row['id'] }}" {{ $row['is_deleted'] ? 'disabled' : '' }}>وضعیت پنل</button>
                                         <button type="button"
                                                 class="btn btn-sm btn-primary"
                                                 data-modal-open="renew-{{ $row['id'] }}"
@@ -150,6 +179,17 @@
                                         </button>
                                     </div>
 
+                                    <div class="modal" id="live-{{ $row['id'] }}" role="dialog" aria-modal="true" aria-labelledby="live-{{ $row['id'] }}-title">
+                                        <div class="modal-overlay" data-modal-close></div>
+                                        <div class="modal-box">
+                                            <div class="modal-header">
+                                                <h4 id="live-{{ $row['id'] }}-title">وضعیت زنده {{ $row['id'] }}</h4>
+                                                <button type="button" class="modal-close" data-modal-close aria-label="بستن">×</button>
+                                            </div>
+                                            <div class="modal-body"><pre id="live-data-{{ $row['id'] }}" style="white-space:pre-wrap">برای دریافت وضعیت پنل کلیک کنید.</pre></div>
+                                        </div>
+                                    </div>
+
                                     {{-- RENEW MODAL --}}
                                     <div class="modal" id="renew-{{ $row['id'] }}" role="dialog" aria-modal="true" aria-labelledby="renew-{{ $row['id'] }}-title">
                                         <div class="modal-overlay" data-modal-close></div>
@@ -161,6 +201,7 @@
                                             <div class="modal-body">
                                                 <form method="POST" action="{{ route('admin.localservices.services.renew') }}">
                                                     @csrf
+                                                    <input type="hidden" name="request_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                                                     <input type="hidden" name="client_id" value="{{ $row['id'] }}">
                                                     <div class="form-group">
                                                         <label>پلن <span class="required">*</span></label>
@@ -191,6 +232,7 @@
                                                 <p>{{ $row['is_enabled'] ? 'آیا سرویس غیرفعال شود؟' : 'آیا سرویس فعال شود؟' }}</p>
                                                 <form method="POST" action="{{ route('admin.localservices.services.enabled') }}">
                                                     @csrf
+                                                    <input type="hidden" name="request_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                                                     <input type="hidden" name="client_id" value="{{ $row['id'] }}">
                                                     <input type="hidden" name="enabled" value="{{ $row['is_enabled'] ? '0' : '1' }}">
                                                     <button type="submit" class="btn btn-primary">{{ $row['is_enabled'] ? 'غیرفعال' : 'فعال' }}</button>
@@ -211,6 +253,7 @@
                                                 <p>مصرف ترافیک این سرویس به صفر برمی‌گردد. ادامه دهید؟</p>
                                                 <form method="POST" action="{{ route('admin.localservices.services.reset-traffic') }}">
                                                     @csrf
+                                                    <input type="hidden" name="request_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                                                     <input type="hidden" name="client_id" value="{{ $row['id'] }}">
                                                     <button type="submit" class="btn btn-warning">ریست ترافیک</button>
                                                 </form>
@@ -227,9 +270,10 @@
                                                 <button type="button" class="modal-close" data-modal-close aria-label="بستن">×</button>
                                             </div>
                                             <div class="modal-body">
-                                                <p class="text-danger">این کار فقط ردیف محلی را با is_deleted=1 علامت می‌زند. اکانت روی پنل VPN دست‌نخورده می‌ماند.</p>
+                                                <p class="text-danger">اکانت از پنل VPN حذف و ردیف محلی نیز علامت‌گذاری می‌شود.</p>
                                                 <form method="POST" action="{{ route('admin.localservices.services.destroy') }}">
                                                     @csrf
+                                                    <input type="hidden" name="request_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                                                     <input type="hidden" name="client_id" value="{{ $row['id'] }}">
                                                     <button type="submit" class="btn btn-danger">بله، حذف شود</button>
                                                 </form>
@@ -257,6 +301,7 @@
         <div class="card-body">
             <form method="POST" action="{{ route('admin.localservices.services.store') }}">
                 @csrf
+                <input type="hidden" name="request_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                 <div class="form-row">
                     <div class="form-group col-4">
                         <label>Chat ID کاربر <span class="required">*</span></label>
@@ -344,6 +389,33 @@ document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('[data-modal-close]').forEach(el => {
         el.addEventListener('click', () => {
             el.closest('.modal')?.classList.remove('open');
+        });
+    });
+
+    document.querySelectorAll('[data-live-client]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const clientId = button.dataset.liveClient;
+            const modal = document.getElementById('live-' + clientId);
+            const output = document.getElementById('live-data-' + clientId);
+            modal?.classList.add('open');
+            if (!output) return;
+            output.textContent = 'در حال دریافت وضعیت از پنل...';
+            try {
+                const response = await fetch('{{ route('admin.localservices.services.live') }}?client_id=' + encodeURIComponent(clientId), {
+                    headers: { 'Accept': 'application/json' },
+                });
+                const data = await response.json();
+                if (!response.ok || !data.ok) throw new Error(data.msg || 'دریافت وضعیت ناموفق بود.');
+                output.textContent = [
+                    'وضعیت: ' + data.status,
+                    'پلن: ' + data.plan,
+                    'انقضا: ' + data.expire,
+                    'مصرف: ' + data.traffic,
+                    'لینک اشتراک: ' + (data.subscription_link || '—'),
+                ].join('\n');
+            } catch (error) {
+                output.textContent = error.message || 'دریافت وضعیت ناموفق بود.';
+            }
         });
     });
 

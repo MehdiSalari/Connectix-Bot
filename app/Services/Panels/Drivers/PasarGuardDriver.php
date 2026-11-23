@@ -20,6 +20,8 @@ use Illuminate\Support\Facades\Http;
  */
 class PasarGuardDriver implements PanelLifecycleDriverInterface
 {
+    private const DEVICE_LIMIT_WARNING = 'محدودیت تعداد دستگاه/HWID در این Driver برای PasarGuard پشتیبانی نمی‌شود و روی پنل اعمال نخواهد شد.';
+
     private ?string $accessToken = null;
 
     private ?string $pathStyle = null;
@@ -55,7 +57,7 @@ class PasarGuardDriver implements PanelLifecycleDriverInterface
 
         return [
             'ok' => true,
-            'msg' => 'اتصال برقرار شد'.($who !== '' ? ' (ادمین: '.$who.')' : '').$groupInfo,
+            'msg' => 'اتصال برقرار شد'.($who !== '' ? ' (ادمین: '.$who.')' : '').$groupInfo.' · '.$this::DEVICE_LIMIT_WARNING,
         ];
     }
 
@@ -355,8 +357,13 @@ class PasarGuardDriver implements PanelLifecycleDriverInterface
         ]);
         try {
             $this->userApi('POST', $remote, '/reset');
-        } catch (\Throwable) {
-            // Expiry and limit are already applied; reset is best-effort as in v8.
+        } catch (PanelDriverException $exception) {
+            if ($exception->ambiguous) {
+                throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در PasarGuard نامشخص است؛ بررسی دستی لازم است.', $exception->getCode(), true, $exception->responseBody);
+            }
+            // Expiry and limit are already applied; a definite reset rejection is best-effort.
+        } catch (\Throwable $exception) {
+            throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در PasarGuard نامشخص است؛ بررسی دستی لازم است.', 500, true);
         }
     }
 

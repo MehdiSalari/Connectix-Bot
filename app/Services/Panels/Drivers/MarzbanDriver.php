@@ -183,8 +183,13 @@ class MarzbanDriver implements PanelLifecycleDriverInterface
 
         try {
             $this->api('POST', '/api/user/'.rawurlencode($remote).'/reset');
-        } catch (\Throwable) {
-            // The expiry/limit update is already confirmed; reset is best-effort, as in v8.
+        } catch (PanelDriverException $exception) {
+            if ($exception->ambiguous) {
+                throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک نامشخص است؛ بررسی دستی لازم است.', $exception->getCode(), true, $exception->responseBody);
+            }
+            // The expiry/limit update is already confirmed; a definite reset rejection is best-effort.
+        } catch (\Throwable $exception) {
+            throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک نامشخص است؛ بررسی دستی لازم است.', 500, true);
         }
     }
 

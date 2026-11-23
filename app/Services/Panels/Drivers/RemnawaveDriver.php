@@ -213,8 +213,13 @@ class RemnawaveDriver implements PanelLifecycleDriverInterface
 
         try {
             $this->api('POST', '/api/users/'.rawurlencode((string) $user['uuid']).'/actions/reset-traffic');
-        } catch (\Throwable $e) {
-            Log::warning('Remnawave traffic reset failed after a confirmed renewal.', ['username' => $remote, 'error' => $e->getMessage()]);
+        } catch (PanelDriverException $exception) {
+            if ($exception->ambiguous) {
+                throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در Remnawave نامشخص است؛ بررسی دستی لازم است.', $exception->getCode(), true, $exception->responseBody);
+            }
+            Log::warning('Remnawave traffic reset was definitely rejected after a confirmed renewal.', ['username' => $remote, 'status' => $exception->getCode()]);
+        } catch (\Throwable $exception) {
+            throw new PanelDriverException('تمدید تأیید شد اما نتیجه POST ریست ترافیک در Remnawave نامشخص است؛ بررسی دستی لازم است.', 500, true);
         }
     }
 
