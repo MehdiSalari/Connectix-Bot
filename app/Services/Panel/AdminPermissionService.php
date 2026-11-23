@@ -41,7 +41,7 @@ class AdminPermissionService
      *
      * @var list<string>
      */
-    private const RESERVED = ['admins', 'gateways'];
+    private const RESERVED = ['admins', 'gateways', 'monitoring'];
 
     /**
      * The read-only set the Editor role starts with — the fork's support
@@ -83,12 +83,14 @@ class AdminPermissionService
             'cards' => 'کارت‌های مشکوک',
             'buttons' => 'دکمه‌های صفحه اصلی',
             'emojis' => 'ایموجی‌های پرمیوم',
+            'channel_post' => 'ارسال پست به کانال',
             'appearance' => 'ظاهر و تم',
             'broadcast' => 'پیام همگانی',
             'winback' => 'بازگشت مشتری',
             'notifications' => 'یادآور و هشدار',
             'features' => 'ویژگی‌های ویژه',
             'db_backup' => 'بکاپ دیتابیس',
+            'monitoring' => 'پایش سیستم',
         ];
     }
 
@@ -112,6 +114,22 @@ class AdminPermissionService
      */
     public static function permissionForRoute(?string $routeName): ?string
     {
+        // Keep assignment endpoints on the dashboard route permission so the
+        // controller can apply the primary-admin gate and target-specific
+        // grants consistently (key/button/start). The ordinary emoji page
+        // retains its own section permission.
+        if (in_array($routeName, [
+            'admin.emojis.assignment.begin',
+            'admin.emojis.assignment.wait',
+            'admin.emojis.assignment.cancel',
+            'admin.emojis.assignment.poll',
+            'admin.emojis.assignment.status',
+            'admin.emojis.assignment.preview',
+            'admin.emojis.assignment.clear',
+        ], true)) {
+            return 'dashboard';
+        }
+
         if ($routeName === 'admin.dashboard') {
             return 'dashboard';
         }
@@ -139,10 +157,12 @@ class AdminPermissionService
             'admin.cards.' => 'cards',
             'admin.buttons.' => 'buttons',
             'admin.emojis.' => 'emojis',
+            'admin.channel-posts.' => 'channel_post',
             'admin.broadcast.' => 'broadcast',
             'admin.winback.' => 'winback',
             'admin.notifications.' => 'notifications',
             'admin.features.' => 'features',
+            'admin.monitoring.' => 'monitoring',
             'admin.settings.' => 'features',
             'admin.guides.' => 'features',
         ];

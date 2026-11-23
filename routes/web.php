@@ -9,6 +9,7 @@ use App\Http\Controllers\Admin\AdminBotEmojiController;
 use App\Http\Controllers\Admin\AdminBroadcastController;
 use App\Http\Controllers\Admin\AdminBundleController;
 use App\Http\Controllers\Admin\AdminCardController;
+use App\Http\Controllers\Admin\AdminChannelPostController;
 use App\Http\Controllers\Admin\AdminClientController;
 use App\Http\Controllers\Admin\AdminConnectixAccountController;
 use App\Http\Controllers\Admin\AdminCouponController;
@@ -23,6 +24,7 @@ use App\Http\Controllers\Admin\AdminGuideController;
 use App\Http\Controllers\Admin\AdminLocalServiceController;
 use App\Http\Controllers\Admin\AdminLoginController;
 use App\Http\Controllers\Admin\AdminLoyaltyController;
+use App\Http\Controllers\Admin\AdminMonitoringController;
 use App\Http\Controllers\Admin\AdminNotificationController;
 use App\Http\Controllers\Admin\AdminOrderController;
 use App\Http\Controllers\Admin\AdminOrderDetailsController;
@@ -73,6 +75,9 @@ Route::post('/api/profile.php', [WebAppProfileController::class, 'data'])
 Route::post('/api/profile_wallet.php', [WebAppProfileController::class, 'createWallet'])
     ->middleware('throttle:10,1')
     ->name('api.webapp.profile-wallet');
+Route::post('/api/tickets/{ticket}/messages/{message}/attachment', [AdminTicketController::class, 'ownerAttachment'])
+    ->middleware('throttle:30,1')
+    ->name('api.webapp.ticket-attachment');
 
 Route::get('/bundle-subscription/{key}', fn (string $key) => app(BundleService::class)->subscriptionResponse($key))
     ->where('key', '[A-Za-z0-9_-]{4,64}')
@@ -302,6 +307,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('broadcast', [AdminBroadcastController::class, 'show'])
             ->middleware('admin.role:admin,editor')
             ->name('broadcast.show');
+        Route::get('broadcast/segments/count', [AdminBroadcastController::class, 'segmentCount'])
+            ->middleware('admin.role:admin')
+            ->name('broadcast.segment-count');
         Route::post('broadcast', [AdminBroadcastController::class, 'start'])
             ->middleware('admin.role:admin')
             ->name('broadcast.start');
@@ -311,6 +319,12 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('broadcast/progress', [AdminBroadcastController::class, 'progress'])
             ->middleware('admin.role:admin')
             ->name('broadcast.progress');
+        Route::post('broadcast/stop', [AdminBroadcastController::class, 'stop'])
+            ->middleware('admin.role:admin')
+            ->name('broadcast.stop');
+        Route::post('broadcast/schedule', [AdminBroadcastController::class, 'schedule'])
+            ->middleware('admin.role:admin')
+            ->name('broadcast.schedule');
 
         // ظاهر و تم: انتخاب تم پیش‌فرض پنل و وب‌اپ. خواندن برای هر دو نقش،
         // نوشتن فقط با ادمین — همان مرزی که بقیهٔ صفحات تنظیمات دارند.
@@ -337,6 +351,21 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('gateways/toggle', [AdminGatewayController::class, 'toggle'])
             ->middleware('admin.role:admin')
             ->name('gateways.toggle');
+        Route::post('gateways/public-sales', [AdminGatewayController::class, 'updatePublicSales'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.public-sales');
+        Route::post('gateways/public-sales/test', [AdminGatewayController::class, 'testPublicSales'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.public-sales.test');
+        Route::post('gateways/report', [AdminGatewayController::class, 'updateReport'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.report');
+        Route::post('gateways/report/test', [AdminGatewayController::class, 'testReport'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.report.test');
+        Route::post('gateways/options', [AdminGatewayController::class, 'updateOptions'])
+            ->middleware('admin.role:admin')
+            ->name('gateways.options');
 
         // پرداخت کریپتو (TRX/TON)
         Route::get('crypto', [AdminCryptoController::class, 'index'])
@@ -389,6 +418,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('resellers/discount', [AdminResellerController::class, 'discount'])
             ->middleware('admin.role:admin')
             ->name('resellers.discount');
+        Route::post('resellers/coupon-mode', [AdminResellerController::class, 'couponMode'])
+            ->middleware('admin.role:admin')
+            ->name('resellers.coupon-mode');
         Route::post('resellers/decide', [AdminResellerController::class, 'decide'])
             ->middleware('admin.role:admin')
             ->name('resellers.decide');
@@ -444,6 +476,12 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('winback', [AdminWinbackController::class, 'index'])
             ->middleware('admin.role:admin')
             ->name('winback.store');
+        Route::get('winback/progress', [AdminWinbackController::class, 'progress'])
+            ->middleware('admin.role:admin,editor')
+            ->name('winback.progress');
+        Route::post('winback/stop', [AdminWinbackController::class, 'stop'])
+            ->middleware('admin.role:admin')
+            ->name('winback.stop');
 
         Route::get('features', [AdminFeaturesController::class, 'index'])
             ->middleware('admin.role:admin,editor')
@@ -451,6 +489,32 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('features', [AdminFeaturesController::class, 'index'])
             ->middleware('admin.role:admin')
             ->name('features.store');
+        Route::post('features/files-backup/download', [AdminFeaturesController::class, 'downloadFilesBackup'])
+            ->middleware('admin.role:admin')
+            ->name('features.files-backup.download');
+        Route::post('features/db-restore/analyze', [AdminFeaturesController::class, 'analyzeDbRestore'])
+            ->middleware(['admin.role:admin', 'throttle:10,1'])
+            ->name('features.db-restore.analyze');
+        Route::post('features/db-restore/apply', [AdminFeaturesController::class, 'applyDbRestore'])
+            ->middleware(['admin.role:admin', 'throttle:5,15'])
+            ->name('features.db-restore.apply');
+        Route::post('features/files-restore/analyze', [AdminFeaturesController::class, 'analyzeFilesRestore'])
+            ->middleware(['admin.role:admin', 'throttle:10,1'])
+            ->name('features.files-restore.analyze');
+        Route::post('features/files-restore/apply', [AdminFeaturesController::class, 'applyFilesRestore'])
+            ->middleware(['admin.role:admin', 'throttle:5,15'])
+            ->name('features.files-restore.apply');
+
+        // Health, scheduler diagnostics and flood protection are primary-admin only.
+        Route::get('monitoring', [AdminMonitoringController::class, 'index'])
+            ->middleware('admin.role:admin')
+            ->name('monitoring.index');
+        Route::post('monitoring', [AdminMonitoringController::class, 'store'])
+            ->middleware('admin.role:admin')
+            ->name('monitoring.store');
+        Route::post('monitoring/check', [AdminMonitoringController::class, 'checkNow'])
+            ->middleware('admin.role:admin')
+            ->name('monitoring.check');
 
         /*
          * The two leftover fork sections, now real: the account page (own
@@ -523,9 +587,52 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('emojis/delete', [AdminBotEmojiController::class, 'destroy'])
             ->middleware('admin.role:admin')
             ->name('emojis.destroy');
+        Route::post('emojis/assignment/status', [AdminBotEmojiController::class, 'assignmentStatus'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.status');
+        Route::post('emojis/assignment/begin', [AdminBotEmojiController::class, 'assignmentBegin'])
+            ->middleware(['admin.role:admin', 'throttle:10,1'])
+            ->name('emojis.assignment.begin');
+        Route::post('emojis/assignment/wait', [AdminBotEmojiController::class, 'assignmentWait'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.wait');
+        Route::post('emojis/assignment/cancel', [AdminBotEmojiController::class, 'assignmentCancel'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.cancel');
+        Route::post('emojis/assignment/poll', [AdminBotEmojiController::class, 'assignmentPoll'])
+            ->middleware(['admin.role:admin', 'throttle:120,1'])
+            ->name('emojis.assignment.poll');
+        Route::post('emojis/assignment/preview', [AdminBotEmojiController::class, 'assignmentPreview'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.preview');
+        Route::post('emojis/assignment/preview-pack', [AdminBotEmojiController::class, 'assignmentPreviewPack'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.preview-pack');
+        Route::post('emojis/assignment/clear', [AdminBotEmojiController::class, 'assignmentClear'])
+            ->middleware('admin.role:admin')
+            ->name('emojis.assignment.clear');
+        Route::post('emojis/import-telegram', [AdminBotEmojiController::class, 'importFromTelegram'])
+            ->middleware(['admin.role:admin', 'throttle:4,1'])
+            ->name('emojis.import-telegram');
         Route::post('emojis', [AdminBotEmojiController::class, 'update'])
             ->middleware('admin.role:admin')
             ->name('emojis.update');
+
+        Route::get('channel-posts', [AdminChannelPostController::class, 'index'])
+            ->middleware('admin.role:admin,editor')
+            ->name('channel-posts.index');
+        Route::post('channel-posts/channels', [AdminChannelPostController::class, 'addChannel'])
+            ->middleware('admin.role:admin')
+            ->name('channel-posts.channels.store');
+        Route::post('channel-posts/channels/remove', [AdminChannelPostController::class, 'removeChannel'])
+            ->middleware('admin.role:admin')
+            ->name('channel-posts.channels.destroy');
+        Route::post('channel-posts/send', [AdminChannelPostController::class, 'send'])
+            ->middleware('admin.role:admin')
+            ->name('channel-posts.send');
+        Route::post('channel-posts/preview', [AdminChannelPostController::class, 'preview'])
+            ->middleware('admin.role:admin')
+            ->name('channel-posts.preview');
 
         /*
          * پنل‌های VPN و پلن‌ها: Marzban / 3x-ui / Remnawave / Hiddify nodes,
@@ -582,10 +689,8 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
 
         /*
          * کاربران و سرویس‌ها (مستقل از Connectix): hand-made users keyed by
-         * their Telegram chat id and the local services rows. Wave 3 scope:
-         * everything operates on local rows only; remote provisioning on the
-         * VPN panel arrives with wave 4. Search and listing are open to both
-         * roles; every mutation is admin-only.
+         * their Telegram chat id and local VPN panel accounts. Search/listing
+         * are open to both roles; every mutation and manual resolution is admin-only.
          */
         Route::get('localservices', [AdminLocalServiceController::class, 'index'])
             ->middleware('admin.role:admin,editor')
@@ -593,6 +698,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('localservices/users/search', [AdminLocalServiceController::class, 'searchUsers'])
             ->middleware('admin.role:admin,editor')
             ->name('localservices.users.search');
+        Route::get('localservices/services/live', [AdminLocalServiceController::class, 'liveStatus'])
+            ->middleware('admin.role:admin,editor')
+            ->name('localservices.services.live');
         Route::post('localservices/users', [AdminLocalServiceController::class, 'createUser'])
             ->middleware('admin.role:admin')
             ->name('localservices.users.store');
@@ -617,6 +725,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::post('localservices/services/delete', [AdminLocalServiceController::class, 'destroy'])
             ->middleware('admin.role:admin')
             ->name('localservices.services.destroy');
+        Route::post('localservices/operations/resolve', [AdminLocalServiceController::class, 'resolveOperation'])
+            ->middleware('admin.role:admin')
+            ->name('localservices.operations.resolve');
 
         /*
          * تیکت‌ها: لیست و صفحات خواندن برای هر دو نقش، نوشتن فقط با ادمین —
@@ -630,6 +741,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('tickets/{ticket}', [AdminTicketController::class, 'show'])
             ->middleware('admin.role:admin,editor')
             ->name('tickets.show');
+        Route::get('tickets/{ticket}/messages/{message}/attachment', [AdminTicketController::class, 'attachment'])
+            ->middleware('admin.role:admin,editor')
+            ->name('tickets.attachment');
         Route::post('tickets/{ticket}/reply', [AdminTicketController::class, 'reply'])
             ->middleware('admin.role:admin')
             ->name('tickets.reply');

@@ -6,42 +6,74 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\PanelSetting;
+use App\Services\Admin\TwoFactorAuth;
 use App\Services\Features\AutoRenewService;
 use App\Services\Features\DbBackupAdminService;
+use App\Services\Features\DbRestoreAdminService;
 use App\Services\Features\ExtraTrafficService;
+use App\Services\Features\FilesBackupAdminService;
 use App\Services\Features\PostConfigService;
 use App\Services\Features\StartEmojiAdminService;
 use App\Services\Features\WelcomeCreditAdminService;
 use App\Services\Panel\AdminPermissionService;
+use App\Services\Plan\PlanService;
+use App\Services\Plan\PlanVisibilityService;
+use App\Services\Setup\SetupUnlockService;
+use App\Services\Telegram\TicketButtonService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * ویژگیهای ویژه — brand, start emoji, welcome credit and database backup.
  *
- * Port of the fork's features/index.php. The setup lock/unlock section is
- * intentionally not ported (the installer is guarded differently here).
+ * Port of the fork's features/index.php, including the primary-admin-only
+ * temporary installer unlock.
  */
 class AdminFeaturesController extends Controller
 {
-    public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew, PostConfigService $postConfig): View
+    public function index(Request $request, ExtraTrafficService $extraTraffic, AutoRenewService $autoRenew, PostConfigService $postConfig, TicketButtonService $ticketButton, SetupUnlockService $setupUnlock, PlanService $plans, PlanVisibilityService $planVisibility): View|RedirectResponse
     {
         $actionMsg = null;
         $canDbBackup = AdminPermissionService::can($request->user('admin'), 'db_backup');
+        $admin = $request->user('admin');
+        $canUnlockSetup = $admin !== null && $admin->isAdmin() && (bool) $admin->is_primary;
 
         if ($request->isMethod('post')) {
             $form = (string) $request->input('form', '');
 
+            if ($form === 'setup_unlock') {
+                abort_unless($canUnlockSetup, 403);
+            }
+
             // The page itself is protected by `features`, but the backup
             // controls are a separate v8 permission and must not inherit that
             // broader section grant.
-            if (in_array($form, ['db_backup_schedule', 'db_backup_send_now'], true) && ! $canDbBackup) {
+            if (in_array($form, ['db_backup_schedule', 'db_backup_send_now', 'files_backup_send_now'], true) && ! $canDbBackup) {
                 abort(403);
             }
 
             try {
-                if ($form === 'brand') {
+                if ($form === 'setup_unlock') {
+                    $setupUnlock->grantAdmin($request, (int) $admin->getKey());
+
+                    return redirect()->route('setup.index')
+                        ->with('status', 'راه‌انداز نصب برای ۱۵ دقیقه در همین مرورگر باز شد.');
+                } elseif ($form === 'hidden_plans') {
+                    $validated = $request->validate([
+                        'listed' => ['required', 'array', 'min:1', 'max:2000'],
+                        'listed.*' => ['required', 'string', 'max:128'],
+                        'hidden' => ['sometimes', 'array', 'max:2000'],
+                        'hidden.*' => ['required', 'string', 'max:128'],
+                    ]);
+                    $saved = $planVisibility->saveListed($validated['listed'], $validated['hidden'] ?? []);
+                    $actionMsg = $saved
+                        ? ['type' => 'success', 'text' => 'وضعیت نمایش پلن‌ها ذخیره شد.']
+                        : ['type' => 'error', 'text' => 'ذخیره وضعیت پلن‌ها ناموفق بود؛ تنظیمات قبلی حفظ شدند.'];
+                } elseif ($form === 'brand') {
                     $validated = $request->validate([
                         'brand_name' => ['nullable', 'string', 'max:60'],
                         'brand_channel_url' => ['nullable', 'string', 'max:200'],
@@ -179,6 +211,23 @@ class AdminFeaturesController extends Controller
                     $actionMsg = $sent
                         ? ['type' => 'success', 'text' => 'پیام نمونه برای حساب مدیر ارسال شد.']
                         : ['type' => 'error', 'text' => 'ارسال نمونه انجام نشد؛ متن و تنظیمات پیام را بررسی کنید.'];
+                } elseif ($form === 'ticket_button') {
+                    $validated = $request->validate([
+                        'ticket_button_enabled' => ['nullable', 'boolean'],
+                        'ticket_button_label' => ['nullable', 'string', 'max:60'],
+                    ]);
+                    $saved = $ticketButton->save(
+                        ! empty($validated['ticket_button_enabled']),
+                        (string) ($validated['ticket_button_label'] ?? ''),
+                    );
+                    $actionMsg = $saved
+                        ? ['type' => 'success', 'text' => 'تنظیمات دکمه ارسال تیکت ذخیره شد.']
+                        : ['type' => 'error', 'text' => 'ذخیره تنظیمات دکمه تیکت انجام نشد.'];
+                } elseif ($form === 'files_backup_send_now') {
+                    $result = FilesBackupAdminService::sendNow();
+                    $actionMsg = $result['ok']
+                        ? ['type' => 'success', 'text' => 'آرشیو فایل‌ها برای گیرنده بکاپ ارسال شد.']
+                        : ['type' => 'error', 'text' => $result['error'] ?? 'ارسال آرشیو فایل‌ها ناموفق بود.'];
                 }
             } catch (ValidationException $e) {
                 $actionMsg = ['type' => 'error', 'text' => 'اطلاعات واردشده معتبر نیست.'];
@@ -189,6 +238,10 @@ class AdminFeaturesController extends Controller
 
         $brandName = PanelSetting::query()->where('setting_key', 'brand_name')->value('setting_value') ?: 'Airoxnet';
         $brandChannel = (string) (PanelSetting::query()->where('setting_key', 'brand_channel_url')->value('setting_value') ?? '');
+        $planListAll = array_values(array_filter(
+            $plans->allPlans(),
+            static fn (array $plan): bool => isset($plan['id']) && ($plan['type'] ?? 'Premium') !== 'Free',
+        ));
 
         return view('admin.features.index', [
             'active' => 'features',
@@ -200,7 +253,15 @@ class AdminFeaturesController extends Controller
             'welcomeCredit' => WelcomeCreditAdminService::get(),
             'welcomeCreditStats' => WelcomeCreditAdminService::stats(),
             'backup' => DbBackupAdminService::get(),
+            'dbBackupManifest' => $canDbBackup ? DbBackupAdminService::latestManifest() : null,
             'canDbBackup' => $canDbBackup,
+            'canUnlockSetup' => $canUnlockSetup,
+            'canRestoreDb' => $canDbBackup && (bool) $request->user('admin')?->is_primary,
+            'canRestoreFiles' => $canDbBackup && (bool) $request->user('admin')?->is_primary,
+            'dbRestorePending' => $canDbBackup && $request->session()->has('db_restore_token')
+                ? DbRestoreAdminService::pending((string) $request->session()->get('db_restore_token'), (int) $request->user('admin')->getKey()) : null,
+            'filesRestorePending' => $canDbBackup && $request->session()->has('files_restore_token')
+                ? FilesBackupAdminService::pendingRestore((string) $request->session()->get('files_restore_token'), (int) $request->user('admin')->getKey()) : null,
             'extraTraffic' => [
                 'enabled' => $extraTraffic->enabled(),
                 'packs' => $extraTraffic->packs(),
@@ -212,6 +273,145 @@ class AdminFeaturesController extends Controller
                 ...$autoRenew->stats(),
             ],
             'postConfig' => $postConfig->settings(),
+            'ticketButton' => $ticketButton->settings(),
+            'hiddenPlanIds' => $planVisibility->ids(),
+            'planListAll' => $planListAll,
         ]);
+    }
+
+    public function downloadFilesBackup(Request $request): BinaryFileResponse
+    {
+        abort_unless(AdminPermissionService::can($request->user('admin'), 'db_backup'), 403);
+
+        try {
+            $archive = FilesBackupAdminService::buildZip();
+        } catch (\Throwable) {
+            abort(500, 'ساخت آرشیو بکاپ فایل‌ها ناموفق بود.');
+        }
+
+        $response = response()->download($archive['path'], $archive['name'])->deleteFileAfterSend(true);
+        $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
+        $response->headers->set('Pragma', 'no-cache');
+        $response->headers->set('X-Content-Type-Options', 'nosniff');
+
+        return $response;
+    }
+
+    public function analyzeDbRestore(Request $request)
+    {
+        $admin = $request->user('admin');
+        abort_unless(AdminPermissionService::can($admin, 'db_backup') && (bool) $admin?->is_primary, 403);
+        $request->validate(['backup' => ['required', 'file', 'max:524288']]);
+        $upload = $request->file('backup');
+        try {
+            $staged = DbRestoreAdminService::stage($upload->getRealPath(), $upload->getClientOriginalName(), (int) $admin->getKey());
+        } catch (\RuntimeException $exception) {
+            return back()->with('error', $exception->getMessage());
+        } catch (\Throwable) {
+            return back()->with('error', 'اعتبارسنجی فایل دیتابیس ناموفق بود.');
+        }
+        $old = (string) $request->session()->pull('db_restore_token', '');
+        if ($old !== '') {
+            DbRestoreAdminService::discard($old);
+        }
+        $request->session()->put('db_restore_token', $staged['token']);
+
+        return redirect()->route('admin.features.index')->with('status', 'فایل SQL اعتبارسنجی شد؛ جدول‌های موردنظر را انتخاب کنید.');
+    }
+
+    public function applyDbRestore(Request $request)
+    {
+        $admin = $request->user('admin');
+        abort_unless(AdminPermissionService::can($admin, 'db_backup') && (bool) $admin?->is_primary, 403);
+        $validated = $request->validate([
+            'tables' => ['required', 'array', 'min:1', 'max:5000'],
+            'tables.*' => ['required', 'string', 'max:128'],
+            'current_password' => ['required', 'string', 'max:255'],
+            'totp_code' => ['nullable', 'string', 'max:32'],
+            'confirm_text' => ['required', 'in:RESTORE'],
+            'understand' => ['accepted'],
+        ]);
+        abort_unless(Hash::check($validated['current_password'], (string) $admin->password), 422, 'رمز عبور نادرست است.');
+        if ((bool) $admin->totp_enabled) {
+            $code = (string) ($validated['totp_code'] ?? '');
+            $valid = TwoFactorAuth::verifyCode((string) $admin->totp_secret, $code)
+                || TwoFactorAuth::verifyAndConsumeBackupCode($admin, $code);
+            abort_unless($valid, 422, 'کد دومرحله‌ای معتبر نیست.');
+        }
+        $token = (string) $request->session()->get('db_restore_token', '');
+        $pending = DbRestoreAdminService::pending($token, (int) $admin->getKey());
+        abort_unless($pending !== null, 422, 'فایل موقت منقضی شده است؛ دوباره آپلود کنید.');
+        try {
+            $result = DbRestoreAdminService::restore($pending['path'], $pending['catalog'], $validated['tables']);
+        } catch (\RuntimeException $exception) {
+            return back()->with('error', $exception->getMessage());
+        } catch (\Throwable) {
+            return back()->with('error', 'بازگردانی دیتابیس پیش از تکمیل متوقف شد. نسخه ایمنی را بررسی کنید.');
+        }
+        DbRestoreAdminService::discard($token);
+        $request->session()->forget('db_restore_token');
+
+        return redirect()->route('admin.features.index')->with($result['ok'] ? 'status' : 'error', $result['ok']
+            ? 'بازگردانی جدول‌های انتخاب‌شده انجام شد؛ نسخه ایمنی: '.$result['snapshot']['name']
+            : 'بازگردانی انجام نشد. '.(! empty($result['rolled_back']) ? 'نسخه ایمنی بازیابی شد.' : 'وضعیت نسخه ایمنی را بررسی کنید.'));
+    }
+
+    public function analyzeFilesRestore(Request $request)
+    {
+        $admin = $request->user('admin');
+        abort_unless(AdminPermissionService::can($admin, 'db_backup') && (bool) $admin?->is_primary, 403);
+        $request->validate(['archive' => ['required', 'file', 'max:262144']]);
+        $upload = $request->file('archive');
+        try {
+            $staged = FilesBackupAdminService::stageRestore($upload->getRealPath(), $upload->getClientOriginalName(), (int) $admin->getKey());
+        } catch (\RuntimeException $exception) {
+            return back()->with('error', $exception->getMessage());
+        } catch (\Throwable) {
+            return back()->with('error', 'اعتبارسنجی آرشیو فایل‌ها ناموفق بود.');
+        }
+        $old = (string) $request->session()->pull('files_restore_token', '');
+        if ($old !== '') {
+            FilesBackupAdminService::discardRestore($old);
+        }
+        $request->session()->put('files_restore_token', $staged['token']);
+
+        return redirect()->route('admin.features.index')->with('status', 'آرشیو فایل‌ها اعتبارسنجی شد؛ فایل‌های موردنظر را انتخاب کنید.');
+    }
+
+    public function applyFilesRestore(Request $request)
+    {
+        $admin = $request->user('admin');
+        abort_unless(AdminPermissionService::can($admin, 'db_backup') && (bool) $admin?->is_primary, 403);
+        $validated = $request->validate([
+            'files' => ['required', 'array', 'min:1', 'max:20000'],
+            'files.*' => ['required', 'string', 'max:512'],
+            'current_password' => ['required', 'string', 'max:255'],
+            'totp_code' => ['nullable', 'string', 'max:32'],
+            'confirm_text' => ['required', 'in:RESTORE FILES'],
+            'understand' => ['accepted'],
+        ]);
+        abort_unless(Hash::check($validated['current_password'], (string) $admin->password), 422, 'رمز عبور نادرست است.');
+        if ((bool) $admin->totp_enabled) {
+            $code = (string) ($validated['totp_code'] ?? '');
+            $valid = TwoFactorAuth::verifyCode((string) $admin->totp_secret, $code)
+                || TwoFactorAuth::verifyAndConsumeBackupCode($admin, $code);
+            abort_unless($valid, 422, 'کد دومرحله‌ای معتبر نیست.');
+        }
+        $token = (string) $request->session()->get('files_restore_token', '');
+        $pending = FilesBackupAdminService::pendingRestore($token, (int) $admin->getKey());
+        abort_unless($pending !== null, 422, 'آرشیو موقت منقضی شده است؛ دوباره آپلود کنید.');
+        try {
+            $result = FilesBackupAdminService::restoreSelected($pending['path'], $pending['catalog'], $validated['files']);
+        } catch (\RuntimeException $exception) {
+            return back()->with('error', $exception->getMessage());
+        } catch (\Throwable) {
+            return back()->with('error', 'بازیابی فایل‌ها پیش از تکمیل متوقف شد. نسخه ایمنی را بررسی کنید.');
+        }
+        FilesBackupAdminService::discardRestore($token);
+        $request->session()->forget('files_restore_token');
+
+        return redirect()->route('admin.features.index')->with($result['ok'] ? 'status' : 'error', $result['ok']
+            ? 'فایل‌های انتخاب‌شده بازیابی شدند. نسخه ایمنی: '.$result['snapshot']
+            : 'بازیابی فایل‌ها ناموفق بود. '.(! empty($result['rolled_back']) ? 'فایل‌های قبلی بازیابی شدند.' : 'بازیابی خودکار کامل نشد.'));
     }
 }

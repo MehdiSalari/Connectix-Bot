@@ -24,6 +24,26 @@
             {{ $actionMsg['text'] }}
         </div>
     @endif
+    @if (session('status') || session('error'))
+        <div class="p-4 rounded-xl mb-6 font-bold {{ session('status') ? 'bg-green-600 text-white' : 'bg-red-600 text-white' }}">
+            {{ session('status') ?? session('error') }}
+        </div>
+    @endif
+    @if ($errors->any())
+        <div class="p-4 rounded-xl mb-6 bg-red-50 border border-red-200 text-red-800 font-bold">
+            {{ $errors->first() }}
+        </div>
+    @endif
+
+    @if ($canUnlockSetup)
+        <form method="POST" action="{{ route('admin.features.store') }}" class="bg-amber-50 border border-amber-200 rounded-2xl p-6 mb-6 space-y-3">
+            @csrf
+            <input type="hidden" name="form" value="setup_unlock">
+            <h2 class="font-black text-lg text-amber-900"><i class="fas fa-lock-open ml-2"></i> بازگشایی موقت راه‌انداز نصب</h2>
+            <p class="text-sm text-amber-900">راه‌انداز فقط برای همین مرورگر و حداکثر ۱۵ دقیقه باز می‌شود؛ پس از تکمیل موفق دوباره قفل خواهد شد. دسترسی فقط به مدیر اصلی داده می‌شود.</p>
+            <button class="bg-amber-700 hover:bg-amber-800 text-white font-bold px-5 py-2.5 rounded-xl transition">بازگشایی راه‌انداز برای ۱۵ دقیقه</button>
+        </form>
+    @endif
 
     <!-- Brand -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
@@ -87,7 +107,7 @@
             بعد از اضافهشدن اعتبار، به کاربر پیام بده
         </label>
         <label class="text-sm font-bold">متن پیام
-            <textarea name="wc_message" rows="3" class="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm">{{ $welcomeCredit['message'] }}</textarea>
+            <textarea name="wc_message" data-premium-emoji="text" data-premium-save="wcredit:message" rows="3" class="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm">{{ $welcomeCredit['message'] }}</textarea>
             <span class="block text-xs font-normal text-gray-400 mt-1">از <code>{amount}</code> برای درج مبلغ استفاده کنید.</span>
         </label>
         <div class="text-xs text-gray-500 bg-gray-50 rounded-xl p-3">
@@ -109,7 +129,7 @@
             <label class="flex items-center gap-2"><input type="checkbox" name="post_on_test" value="1" @checked($postConfig['on_test'])> اکانت تست</label>
         </div>
         <label class="block text-sm font-bold">متن پیام (HTML مجاز؛ متغیرها: <code>{name}</code>، <code>{username}</code>)
-            <textarea name="post_text" rows="4" maxlength="3500" class="mt-1 w-full rounded-xl border border-gray-300 p-3">{{ $postConfig['text'] }}</textarea>
+            <textarea name="post_text" data-premium-emoji="text" data-premium-save="pcfg:text" rows="4" maxlength="3500" class="mt-1 w-full rounded-xl border border-gray-300 p-3">{{ $postConfig['text'] }}</textarea>
         </label>
         <div class="space-y-3">
             <div class="text-sm font-bold">دکمه‌های لینک (هر ردیف حداکثر دو دکمه)</div>
@@ -151,6 +171,40 @@
         <input type="hidden" name="form" value="post_config_sample">
         <button class="rounded-xl border border-violet-300 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-800">ارسال پیام نمونه به مدیر</button>
     </form>
+
+    <!-- Customer plan visibility -->
+    <section class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        <div>
+            <h2 class="font-black text-lg"><i class="fas fa-eye-slash ml-2 text-rose-500"></i> مخفی کردن پلن‌ها</h2>
+            <p class="mt-1 text-xs text-gray-500">پلن‌های انتخاب‌شده از فهرست خرید و انتخاب پلن مشتریان حذف می‌شوند؛ اگر تمام پلن‌های یک گروه مخفی شوند، گروه نیز نمایش داده نمی‌شود. پلن در پنل باقی می‌ماند و تمدید اکانت‌های فعلی روی همان پلن همچنان ممکن است.</p>
+        </div>
+        @if ($planListAll === [])
+            <p class="text-sm text-gray-500">در حال حاضر پلن پولی برای مدیریت نمایش دریافت نشد.</p>
+        @else
+            <form method="POST" action="{{ route('admin.features.store') }}" class="space-y-3">
+                @csrf
+                <input type="hidden" name="form" value="hidden_plans">
+                <div class="grid md:grid-cols-2 gap-2">
+                    @foreach ($planListAll as $plan)
+                        @php($planId = (string) $plan['id'])
+                        @php($isHidden = in_array($planId, $hiddenPlanIds, true))
+                        <label class="flex items-center gap-3 rounded-xl border p-3 cursor-pointer text-sm {{ $isHidden ? 'border-rose-300 bg-rose-50' : 'border-gray-200 bg-gray-50' }}">
+                            <input type="hidden" name="listed[]" value="{{ $planId }}">
+                            <input type="checkbox" name="hidden[]" value="{{ $planId }}" @checked($isHidden) class="h-4 w-4 accent-rose-600">
+                            <span class="flex-1 min-w-0">
+                                <span class="block font-bold text-gray-700">{{ $plan['title'] ?? $planId }}</span>
+                                <span class="block text-[11px] text-gray-400">{{ $plan['group_name'] ?? '' }}{{ ! empty($plan['is_local']) ? ' • پنل محلی' : '' }}{{ isset($plan['sell_price']) ? ' • '.number_format((float) str_replace(',', '', (string) $plan['sell_price'])).' تومان' : '' }}{{ (($plan['is_displayed_in_robot'] ?? true) != true) ? ' • در ربات نمایش داده نمی‌شود' : '' }}</span>
+                            </span>
+                            @if ($isHidden)
+                                <span class="text-[11px] font-bold text-rose-600">مخفی</span>
+                            @endif
+                        </label>
+                    @endforeach
+                </div>
+                <button class="rounded-xl bg-rose-600 px-6 py-2.5 font-bold text-white hover:bg-rose-700">ذخیره وضعیت نمایش پلن‌ها</button>
+            </form>
+        @endif
+    </section>
 
     <!-- Auto renew -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
@@ -260,12 +314,43 @@
         </div>
     </section>
 
+    <!-- Ticket button for broadcast and winback -->
+    <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
+        @csrf
+        <input type="hidden" name="form" value="ticket_button">
+        <h2 class="font-black text-lg"><i class="fas fa-ticket-alt ml-2 text-amber-500"></i> دکمه ارسال تیکت در پیام‌های همگانی</h2>
+        <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+            <input type="checkbox" name="ticket_button_enabled" value="1" @checked($ticketButton['enabled']) class="w-5 h-5 rounded">
+            افزودن دکمه شروع تیکت به پیام‌های Broadcast و Winback
+        </label>
+        <label class="block text-sm font-bold">متن دکمه
+            <input type="text" name="ticket_button_label" maxlength="60" value="{{ $ticketButton['label'] }}" class="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm">
+        </label>
+        <p class="text-xs text-gray-500">دکمه به‌عنوان آخرین ردیف inline keyboard افزوده می‌شود؛ reply keyboard و پیام‌هایی که از قبل دکمه <code>tickets_new</code> دارند تغییر نمی‌کنند.</p>
+        <button class="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl transition">ذخیره دکمه تیکت</button>
+    </form>
+
     @if ($canDbBackup)
     <!-- DB backup -->
     <form method="POST" class="bg-white rounded-2xl shadow-lg p-6 mb-6 space-y-4">
         @csrf
         <input type="hidden" name="form" value="db_backup_schedule">
         <h2 class="font-black text-lg"><i class="fas fa-database ml-2 text-amber-500"></i> بکاپ دیتابیس</h2>
+        <div class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
+            <strong>این بکاپ فقط جدول‌های اصلی دیتابیس را ذخیره می‌کند.</strong> View، Trigger، Routine و Event داخل SQL نیستند و در Restore هم بازسازی نمی‌شوند.
+            @if (!empty($dbBackupManifest['omitted_objects']))
+                @foreach ($dbBackupManifest['omitted_objects'] as $type => $names)
+                    @if ($names === null)
+                        <p>فهرست {{ ['views' => 'View', 'triggers' => 'Trigger', 'routines' => 'Routine', 'events' => 'Event'][$type] ?? $type }} در آخرین بکاپ قابل بررسی نبود.</p>
+                    @elseif (count($names) > 0)
+                        <p>{{ ['views' => 'View', 'triggers' => 'Trigger', 'routines' => 'Routine', 'events' => 'Event'][$type] ?? $type }} حذف‌شده ({{ count($names) }}): {{ implode('، ', array_slice($names, 0, 10)) }}{{ count($names) > 10 ? '، …' : '' }}</p>
+                    @endif
+                @endforeach
+            @endif
+            @if (!empty($dbBackupManifest['warnings']))
+                <p>هشدارهای آخرین manifest: {{ implode(' | ', array_slice($dbBackupManifest['warnings'], 0, 3)) }}</p>
+            @endif
+        </div>
         <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
             <input type="checkbox" name="bk_enabled" value="1" {{ $backup['enabled'] ? 'checked' : '' }} class="w-5 h-5 rounded">
             ارسال خودکار بکاپ
@@ -318,6 +403,82 @@
         </button>
         <p class="text-xs text-gray-500 mt-2">فایل بکاپ به‌صورت اسکریپت SQL در پوشهٔ <code>storage/app/backups</code> ذخیره میشود و به گیرندهٔ انتخابشده فرستاده میشود.</p>
     </form>
+
+    @if ($canRestoreDb)
+    <section class="bg-white rounded-2xl shadow-lg p-6 mt-6 space-y-4">
+        <h2 class="font-black text-lg text-red-700">بازگردانی انتخابی دیتابیس</h2>
+        <p class="text-sm text-gray-600">فایل SQL یا ZIP بکاپ MySQL از Connectix و بکاپ‌های جدولی نسخه v8 پذیرفته می‌شود. ابتدا فایل بدون تغییر دیتابیس بررسی می‌شود؛ سپس جدول‌ها را انتخاب می‌کنید. قبل از اجرا یک بکاپ ایمنی کامل ذخیره می‌شود. این قابلیت فقط برای MySQL/MariaDB فعال است. View، Trigger، Routine و Event نسخه v8 به‌دلیل کد اجرایی داخل آن‌ها بازیابی نمی‌شوند.</p>
+        <form method="POST" enctype="multipart/form-data" action="{{ route('admin.features.db-restore.analyze') }}" class="flex flex-wrap items-end gap-3">
+            @csrf
+            <label class="text-sm font-bold">فایل SQL بکاپ
+                <input type="file" name="backup" accept=".sql,.zip,text/plain,application/zip" required class="block mt-1 text-sm">
+            </label>
+            <button class="rounded-xl bg-red-700 px-5 py-2.5 font-bold text-white">اعتبارسنجی و نمایش جدول‌ها</button>
+        </form>
+        @if (!empty($dbRestorePending))
+            <form method="POST" action="{{ route('admin.features.db-restore.apply') }}" class="border-t pt-4 space-y-3">
+                @csrf
+                <p class="text-sm font-bold">{{ $dbRestorePending['name'] }} — {{ number_format(count($dbRestorePending['catalog']['tables'])) }} جدول</p>
+                <div class="grid md:grid-cols-3 gap-2 max-h-64 overflow-y-auto border rounded-xl p-3">
+                    @foreach ($dbRestorePending['catalog']['tables'] as $table => $info)
+                        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="tables[]" value="{{ $table }}" class="rounded"> <code>{{ $table }}</code> <span class="text-gray-400">{{ number_format($info['rows']) }}</span></label>
+                    @endforeach
+                </div>
+                <label class="block text-sm font-bold">رمز فعلی ادمین اصلی<input type="password" name="current_password" required autocomplete="current-password" class="mt-1 w-full md:w-96 border rounded-xl px-3 py-2"></label>
+                @if (auth('admin')->user()?->totp_enabled)
+                    <label class="block text-sm font-bold">کد دومرحله‌ای یا کد پشتیبان<input name="totp_code" required inputmode="numeric" class="mt-1 w-full md:w-64 border rounded-xl px-3 py-2"></label>
+                @endif
+                <label class="block text-sm font-bold">برای تأیید عبارت RESTORE را وارد کنید<input name="confirm_text" required pattern="RESTORE" class="mt-1 w-full md:w-64 border rounded-xl px-3 py-2 font-mono"></label>
+                <label class="flex items-center gap-2 text-sm text-red-700"><input type="checkbox" name="understand" value="1" required> متوجه‌ام که محتوای جدول‌های انتخاب‌شده جایگزین می‌شود.</label>
+                <button class="rounded-xl bg-red-700 px-5 py-2.5 font-bold text-white" onclick="return confirm('جدول‌های انتخاب‌شده جایگزین شوند؟')">اجرای بازگردانی انتخابی</button>
+            </form>
+        @endif
+    </section>
+    @endif
+
+    <section class="bg-white rounded-2xl shadow-lg p-6 mt-6 space-y-3">
+        <h2 class="font-black text-lg"><i class="fas fa-folder-open ml-2 text-amber-500"></i> بکاپ فایل‌ها و تنظیمات</h2>
+        <p class="text-sm text-gray-600">آرشیو شامل <code>config.php</code>، تنظیمات اختیاری ربات و فایل‌های <code>assets</code> همراه با manifest و SHA-256 است. این آرشیو ممکن است رمز دیتابیس و توکن ربات داشته باشد؛ آن را محرمانه نگه دارید.</p>
+        <div class="flex flex-wrap gap-3">
+            <form method="POST" action="{{ route('admin.features.files-backup.download') }}">
+                @csrf
+                <button class="bg-slate-700 hover:bg-slate-800 text-white font-bold px-5 py-2.5 rounded-xl">دانلود آرشیو فایل‌ها</button>
+            </form>
+            <form method="POST" onsubmit="return confirm('آرشیو حساس فایل‌ها برای گیرنده بکاپ ارسال شود؟');">
+                @csrf
+                <input type="hidden" name="form" value="files_backup_send_now">
+                <button class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-5 py-2.5 rounded-xl">ارسال آرشیو به تلگرام</button>
+            </form>
+        </div>
+        @if ($canRestoreFiles)
+        <form method="POST" enctype="multipart/form-data" action="{{ route('admin.features.files-restore.analyze') }}" class="border-t pt-4 flex flex-wrap items-end gap-3">
+            @csrf
+            <label class="text-sm font-bold">آپلود آرشیو فایل‌ها برای بازیابی
+                <input type="file" name="archive" accept=".zip,application/zip" required class="block mt-1 text-sm">
+            </label>
+            <button class="rounded-xl bg-red-700 px-5 py-2.5 font-bold text-white">اعتبارسنجی آرشیو</button>
+        </form>
+        @if (!empty($filesRestorePending))
+            <form method="POST" action="{{ route('admin.features.files-restore.apply') }}" class="border-t pt-4 space-y-3">
+                @csrf
+                <p class="text-sm font-bold">{{ $filesRestorePending['name'] }} — {{ number_format(count($filesRestorePending['catalog'])) }} فایل</p>
+                <div class="grid md:grid-cols-2 gap-2 max-h-64 overflow-y-auto border rounded-xl p-3">
+                    @foreach ($filesRestorePending['catalog'] as $name => $info)
+                        <label class="flex items-center gap-2 text-xs break-all"><input type="checkbox" name="files[]" value="{{ $name }}" class="rounded"> <code>{{ $name }}</code></label>
+                    @endforeach
+                </div>
+                <p class="text-xs text-red-700">فایل‌های انتخاب‌شده جایگزین می‌شوند. نسخه ایمنی فایل‌های فعلی پیش از جایگزینی در storage/app/backups نگه‌داری می‌شود.</p>
+                <label class="block text-sm font-bold">رمز فعلی ادمین اصلی<input type="password" name="current_password" required autocomplete="current-password" class="mt-1 w-full md:w-96 border rounded-xl px-3 py-2"></label>
+                @if (auth('admin')->user()?->totp_enabled)
+                    <label class="block text-sm font-bold">کد دومرحله‌ای یا کد پشتیبان<input name="totp_code" required inputmode="numeric" class="mt-1 w-full md:w-64 border rounded-xl px-3 py-2"></label>
+                @endif
+                <label class="block text-sm font-bold">برای تأیید عبارت RESTORE FILES را وارد کنید<input name="confirm_text" required pattern="RESTORE FILES" class="mt-1 w-full md:w-64 border rounded-xl px-3 py-2 font-mono"></label>
+                <label class="flex items-center gap-2 text-sm text-red-700"><input type="checkbox" name="understand" value="1" required> متوجه‌ام که فایل‌های انتخاب‌شده جایگزین می‌شوند.</label>
+                <button class="rounded-xl bg-red-700 px-5 py-2.5 font-bold text-white" onclick="return confirm('فایل‌های انتخاب‌شده جایگزین شوند؟')">بازیابی فایل‌های انتخاب‌شده</button>
+            </form>
+        @endif
+        @endif
+    </section>
     @endif
 </div>
 @endsection

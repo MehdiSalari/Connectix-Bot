@@ -26,6 +26,75 @@
                 document.documentElement.dataset.theme = 'dark';
             }
         })();
+
+        // Telegram-backed whole-text replacement, ported from v8's
+        // premium_emoji_widget.js. Controls are intentionally primary-admin only.
+        document.addEventListener('DOMContentLoaded', function () { (function () {
+            if (!@json((bool) auth('admin')->user()?->is_primary)) return;
+            var waitUrl = @json(route('admin.emojis.assignment.wait'));
+            var pollUrl = @json(route('admin.emojis.assignment.poll'));
+            var statusUrl = @json(route('admin.emojis.assignment.status'));
+            var csrf = @json(csrf_token());
+            var pending = false;
+            var banner = null;
+            function api(url, data) {
+                return fetch(url, {method:'POST', headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':csrf}, body:JSON.stringify(data || {})})
+                    .then(function (r) { return r.json().then(function (v) { if (!r.ok) throw new Error(v.message || 'درخواست ناموفق بود.'); return v; }); });
+            }
+            function lock(on) {
+                pending = !!on;
+                document.querySelectorAll('[data-premium-text-action]').forEach(function (button) { button.disabled = pending; });
+                if (pending && !banner) {
+                    banner = document.createElement('div');
+                    banner.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99999;background:#1e1b4b;color:#fff;border-radius:12px;padding:10px 14px;display:flex;gap:12px;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:13px';
+                    var text = document.createElement('span'); text.textContent = 'یک درخواست ایموجی/متن در تلگرام در انتظار است.';
+                    var cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'لغو درخواست';
+                    cancel.style.cssText = 'background:#ef4444;color:white;border:0;border-radius:7px;padding:5px 10px;cursor:pointer';
+                    cancel.addEventListener('click', function () { api(@json(route('admin.emojis.assignment.cancel'))).then(function () { lock(false); }).catch(function () {}); });
+                    banner.append(text, cancel); document.body.appendChild(banner);
+                } else if (!pending && banner) { banner.remove(); banner = null; }
+            }
+            document.querySelectorAll('[data-premium-emoji="text"]').forEach(function (field) {
+                if (field.dataset.premiumTextReady) return;
+                field.dataset.premiumTextReady = '1';
+                var row = document.createElement('div');
+                row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12px';
+                var button = document.createElement('button');
+                button.type = 'button'; button.dataset.premiumTextAction = '1';
+                button.className = 'btn btn-secondary btn-sm';
+                button.textContent = '📝 دریافت کل متن از تلگرام';
+                var note = document.createElement('span'); note.setAttribute('aria-live','polite');
+                row.append(button, note); field.insertAdjacentElement('afterend', row);
+                button.addEventListener('click', async function () {
+                    if (pending) return;
+                    if (field.value.trim() && !window.confirm('متن فعلی با متن ارسالی از تلگرام جایگزین می‌شود. ادامه می‌دهید؟')) return;
+                    lock(true); note.textContent = 'در حال ارسال درخواست…';
+                    try {
+                        var begun = await api(waitUrl, {mode:'text', save:field.dataset.premiumSave || 'none'});
+                        if (!begun.ok) throw new Error(begun.message || 'شروع دریافت متن ناموفق بود.');
+                        note.textContent = 'متن کامل را در گفت‌وگوی خصوصی ربات ارسال کنید…';
+                        var started = Date.now();
+                        while (Date.now() - started < 900000) {
+                            await new Promise(function (resolve) { window.setTimeout(resolve, 2000); });
+                            var result = await api(pollUrl, {token:begun.token});
+                            if (result.gone) { note.textContent = 'درخواست لغو یا منقضی شد.'; break; }
+                            if (!result.ready) continue;
+                            if (result.too_long) { note.textContent = 'متن بیش از حد طولانی بود و ذخیره نشد ('+result.length+'/'+result.limit+').'; break; }
+                            if (typeof result.text === 'string') {
+                                field.value = result.text;
+                                field.dispatchEvent(new Event('input', {bubbles:true}));
+                                field.dispatchEvent(new Event('change', {bubbles:true}));
+                                note.textContent = result.saved ? 'متن دریافت و خودکار ذخیره شد.' : 'متن در فیلد قرار گرفت؛ برای ثبت نهایی «ذخیره» را بزنید.';
+                            }
+                            break;
+                        }
+                    } catch (error) { note.textContent = error.message; }
+                    finally { lock(false); }
+                });
+            });
+            api(statusUrl).then(function (result) { lock(!!result.pending); }).catch(function () {});
+            window.addEventListener('beforeunload', function () { if (pending) { /* request remains recoverable from users.action */ } });
+        })(); });
     </script>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -73,9 +142,11 @@
             'cards'     => ['route' => 'admin.cards.index', 'label' => 'کارت‌های مشکوک', 'icon' => '<path d="M12 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 12c-4.4 0-8 1.8-8 4v4h16v-4c0-2.2-3.6-4-8-4Z"/>'],
             'buttons'   => ['route' => 'admin.buttons.index', 'label' => 'دکمه‌های صفحه اصلی', 'icon' => '<path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 6h10v2H7v-2Zm0 4h6v2H7v-2Z"/>'],
             'emojis'    => ['route' => 'admin.emojis.index', 'label' => 'ایموجی‌های پرمیوم', 'icon' => '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM8.5 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm7 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3ZM12 17.5c-2 0-3.8-1.1-4.7-2.8l1.7-.9c.6 1.1 1.7 1.7 3 1.7s2.4-.6 3-1.7l1.7.9c-.9 1.7-2.7 2.8-4.7 2.8Z"/>'],
+            'channel-posts' => ['route' => 'admin.channel-posts.index', 'label' => 'ارسال پست به کانال', 'icon' => '<path d="M3 4h18v16H3zM6 7v2h12V7zm0 4v2h8v-2z"/>'],
             'winback'   => ['route' => 'admin.winback.index', 'label' => 'بازگشت مشتری', 'icon' => '<path d="M12 21s-7.5-4.9-9.5-9C1 8.5 3 5 6.5 5c2 0 3.6 1 5.5 3 1.9-2 3.5-3 5.5-3C21 5 23 8.5 21.5 12c-2 4.1-9.5 9-9.5 9Z"/>'],
             'notifications' => ['route' => 'admin.notifications.index', 'label' => 'یادآور و هشدار', 'icon' => '<path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22Zm7-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a2.5 2.5 0 0 0-5 0v.7C6.6 5.4 5 7.9 5 11v5l-2 2v1h18v-1l-2-2Z"/>'],
             'features'  => ['route' => 'admin.features.index', 'label' => 'ویژگی‌های ویژه', 'icon' => '<path d="m7.5 5.6 3.5 8.4 1.4-3.4 3.4-1.4-8.3-3.6Zm-2.7-.7 2 4.9-4.9-2 2.9-2.9Zm14.4 14.2-2-4.9 4.9 2-2.9 2.9ZM3.4 3.4l4.9 2-2 4.9-2.9-6.9Zm17.2 17.2-4.9-2 2-4.9 2.9 6.9Z"/>'],
+            'monitoring' => ['route' => 'admin.monitoring.index', 'label' => 'پایش سیستم', 'admin_only' => true, 'icon' => '<path d="M3 12h4l2-7 4 14 2-7h6" fill="none" stroke="currentColor" stroke-width="2"/>'],
             'account'   => ['route' => 'admin.account.show', 'label' => 'ایمیل و رمز عبور', 'icon' => '<path d="M12 1a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5Zm-3 5a3 3 0 1 1 6 0v3H9V6Zm3 8a1.5 1.5 0 0 1 .5 2.9V19a.5.5 0 0 1-1 0v-2.1A1.5 1.5 0 0 1 12 14Z"/>'],
             'security'  => ['route' => 'admin.security.show', 'label' => 'امنیت حساب من', 'icon' => '<path d="M12 1 3 5v6c0 5.6 3.8 10.7 9 12 5.2-1.3 9-6.4 9-12V5l-9-4Zm0 5a3 3 0 0 1 3 3v1h.5a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 15.5 17h-7A1.5 1.5 0 0 1 7 15.5v-4A1.5 1.5 0 0 1 8.5 10H9v-1a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v1h2v-1a1 1 0 0 0-1-1Z"/>'],
             'activity'  => ['route' => 'admin.activity.index', 'label' => 'فعالیت‌ها', 'icon' => '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 10.4 4 2.3-.9 1.5L11 13.5V6h2v6.4Z"/>'],
@@ -88,7 +159,7 @@
         $navGroups = [
             'عمومی'    => ['dashboard', 'users', 'orders', 'wallet', 'sms', 'resellers', 'tickets', 'admins'],
             'فروشگاه'  => ['gateways', 'panels', 'bundles', 'connectix-accounts', 'crypto', 'coupons', 'custom-plan', 'flash-sales', 'gifts', 'loyalty', 'cards'],
-            'ربات'     => ['settings', 'guides', 'appearance', 'broadcast', 'buttons', 'emojis', 'winback', 'notifications', 'features'],
+            'ربات'     => ['settings', 'guides', 'appearance', 'broadcast', 'buttons', 'emojis', 'channel-posts', 'winback', 'notifications', 'features', 'monitoring'],
             'حساب'     => ['account', 'security', 'activity'],
         ];
 
@@ -159,6 +230,8 @@
                             $keys,
                             fn (string $key): bool => isset($nav[$key])
                                 && $has($nav[$key]['route'])
+                                && ($key !== 'monitoring' || (bool) $admin?->is_primary)
+                                && ($key !== 'channel-posts' || \App\Services\Panel\AdminPermissionService::can($admin, 'channel_post'))
                                 && (empty($nav[$key]['admin_only']) || $admin?->isAdmin()),
                         ));
                     @endphp

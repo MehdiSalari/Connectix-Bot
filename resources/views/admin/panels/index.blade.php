@@ -188,7 +188,7 @@
                             <label>Group IDs (اختیاری؛ جداشده با ویرگول یا فاصله)</label>
                             <input type="text" name="group_ids" class="form-input" maxlength="1000"
                                    value="{{ $editPanel['group_ids'] ?? '' }}" placeholder="1,2">
-                            <small class="form-hint">اگر خالی باشد، Driver گروه‌های فعال پنل را کشف می‌کند.</small>
+                            <small class="form-hint">اگر خالی باشد، Driver گروه‌های فعال پنل را کشف می‌کند. توجه: محدودیت تعداد دستگاه/HWID در این Driver پشتیبانی نمی‌شود و مقدار دستگاه پلن روی PasarGuard اعمال نخواهد شد.</small>
                         </div>
                     </div>
 
