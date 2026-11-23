@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Enums\AdminRole;
 use App\Models\Admin;
 use App\Services\Crypto\CryptoConfigService;
+use App\Services\Crypto\CryptoPayService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -65,6 +66,7 @@ class AdminCryptoTest extends TestCase
             ->assertSee('پرداخت کریپتو')
             ->assertSee('تایید خودکار')
             ->assertSee('TRX')
+            ->assertSee('crypto:menu_title')
             ->assertSee('T…', false);
 
         $settings = app(CryptoConfigService::class)->all();
@@ -72,6 +74,21 @@ class AdminCryptoTest extends TestCase
         $this->assertFalse($settings['crypto_enabled']);
         $this->assertTrue($settings['crypto_auto_confirm']);
         $this->assertSame(30, (int) $settings['crypto_expiry_minutes']);
+    }
+
+    public function test_crypto_message_texts_are_saved_and_used_by_the_bot(): void
+    {
+        $this->actingAs($this->makeAdmin(), 'admin')
+            ->post(route('admin.crypto.update'), $this->payload([
+                'crypto_messages' => ['menu_title' => 'متن سفارشی {network}'],
+            ]))
+            ->assertRedirect(route('admin.crypto.index'));
+
+        $this->assertDatabaseHas('panel_settings', [
+            'setting_key' => 'crypto_message_menu_title',
+            'setting_value' => 'متن سفارشی {network}',
+        ]);
+        $this->assertSame('متن سفارشی TRX', app(CryptoPayService::class)->msg('menu_title', ['network' => 'TRX']));
     }
 
     public function test_a_settings_save_roundtrips_through_panel_settings(): void

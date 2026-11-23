@@ -96,6 +96,49 @@ class JalaliCalendar
     }
 
     /**
+     * Convert a Gregorian date to Jalali (the inverse used by v8 jdate()).
+     *
+     * @return array{year:int,month:int,day:int}
+     */
+    public static function fromGregorian(int $year, int $month, int $day): array
+    {
+        if (! checkdate($month, $day, $year)) {
+            throw new InvalidArgumentException('Gregorian date is invalid.');
+        }
+
+        $gregorianDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        $jalaliDays = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29];
+        $gy = $year - 1600;
+        $gm = $month - 1;
+        $gd = $day - 1;
+        $gDayNo = 365 * $gy + intdiv($gy + 3, 4) - intdiv($gy + 99, 100) + intdiv($gy + 399, 400);
+
+        for ($i = 0; $i < $gm; $i++) {
+            $gDayNo += $gregorianDays[$i];
+        }
+        if ($gm > 1 && (($gy % 4 === 0 && $gy % 100 !== 0) || $gy % 400 === 0)) {
+            $gDayNo++;
+        }
+        $gDayNo += $gd;
+        $jDayNo = $gDayNo - 79;
+        $jNp = intdiv($jDayNo, 12053);
+        $jDayNo %= 12053;
+        $jy = 979 + 33 * $jNp + 4 * intdiv($jDayNo, 1461);
+        $jDayNo %= 1461;
+
+        if ($jDayNo >= 366) {
+            $jy += intdiv($jDayNo - 1, 365);
+            $jDayNo = ($jDayNo - 1) % 365;
+        }
+
+        for ($i = 0; $i < 11 && $jDayNo >= $jalaliDays[$i]; $i++) {
+            $jDayNo -= $jalaliDays[$i];
+        }
+
+        return ['year' => $jy, 'month' => $i + 1, 'day' => $jDayNo + 1];
+    }
+
+    /**
      * Parse a timestamp as the panel sends it.
      *
      * Accepts "Y-m-d H:i:s", "Y/m/d H:i" and the date-only forms. A year below

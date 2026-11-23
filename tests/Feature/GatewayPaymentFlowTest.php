@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Http\Controllers\Pay\GatewayCallbackController;
 use App\Models\Client;
@@ -14,9 +15,12 @@ use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use App\Services\Gateways\OnlineGatewayService;
+use App\Services\Panel\PanelSettingsService;
 use App\Services\Wallet\WalletService;
+use App\Telegram\Handlers\GatewayHandler;
 use App\Telegram\Handlers\StartHandler;
 use App\Telegram\TelegramUpdate;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\Request;
@@ -53,6 +57,10 @@ class GatewayPaymentFlowTest extends TestCase
             'extra' => [],
             'is_active' => true,
             'priority' => 0,
+        ]);
+        \DB::table('panel_settings')->insert([
+            ['setting_key' => 'gw_open_limit', 'setting_value' => '0', 'updated_at' => now()],
+            ['setting_key' => 'gw_order_cooldown', 'setting_value' => '0', 'updated_at' => now()],
         ]);
         Http::preventStrayRequests();
     }
@@ -233,6 +241,154 @@ class GatewayPaymentFlowTest extends TestCase
         $this->assertSame('wallet', $result['order']->kind);
     }
 
+    public function test_default_open_invoice_limit_lists_existing_invoices_without_creating_a_new_ledger_row(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        app(PanelSettingsService::class)->saveOverrides([
+            'gw_open_limit' => null,
+            'gw_order_cooldown' => null,
+        ]);
+
+        foreach (range(1, 3) as $index) {
+            GatewayOrder::query()->create([
+                'token' => 'open-limit-order-'.str_pad((string) $index, 8, '0', STR_PAD_LEFT),
+                'chat_id' => (string) self::CHAT,
+                'kind' => 'wallet',
+                'gateway' => 'zarinpal',
+                'amount_toman' => 25000,
+                'amount_sent' => 250000,
+                'status' => 'WAITING',
+                'authority' => 'open-authority-'.$index,
+                'pay_url' => 'https://id.zarinpal.com/pg/StartPay/open-'.$index,
+                'created_at' => Carbon::now('Asia/Tehran')->subMinute(),
+                'updated_at' => Carbon::now('Asia/Tehran')->subMinute(),
+            ]);
+        }
+
+        $result = $this->app->make(OnlineGatewayService::class)->createOrder(
+            (string) self::CHAT,
+            'zarinpal',
+            'wallet',
+            ['amount' => 50000],
+            50000,
+        );
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('3 فاکتور', $result['text']);
+        $this->assertCount(6, $result['kb']);
+        $this->assertSame(3, GatewayOrder::query()->count());
+        $this->assertSame(0, WalletTransaction::query()->count());
+    }
+
+    public function test_order_cooldown_blocks_new_invoice_even_when_no_open_invoice_remains(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        app(PanelSettingsService::class)->saveOverrides([
+            'gw_open_limit' => '3',
+            'gw_order_cooldown' => '10',
+        ]);
+        GatewayOrder::query()->create([
+            'token' => 'cooldown-completed-order-123456',
+            'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet',
+            'gateway' => 'zarinpal',
+            'amount_toman' => 25000,
+            'amount_sent' => 250000,
+            'status' => 'COMPLETED',
+            'authority' => 'cooldown-authority',
+            'pay_url' => 'https://id.zarinpal.com/pg/StartPay/cooldown',
+            'created_at' => Carbon::now('Asia/Tehran')->subSeconds(5),
+            'updated_at' => Carbon::now('Asia/Tehran')->subSeconds(5),
+        ]);
+        $this->assertDatabaseHas('payment_gateways', ['gateway_name' => 'zarinpal', 'is_active' => true]);
+        $options = $this->app->make(OnlineGatewayService::class)->gatewayOptions();
+        $this->assertSame(3, $options['open_limit']);
+        $this->assertSame(10, $options['order_cooldown']);
+        $this->assertNotNull(GatewayOrder::query()->where('chat_id', (string) self::CHAT)->max('created_at'));
+
+        $result = $this->app->make(OnlineGatewayService::class)->createOrder(
+            (string) self::CHAT,
+            'zarinpal',
+            'wallet',
+            ['amount' => 50000],
+            50000,
+        );
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('ثانیه', $result['text']);
+        $this->assertSame(1, GatewayOrder::query()->count());
+        $this->assertSame(0, WalletTransaction::query()->count());
+    }
+
+    public function test_zero_open_limit_cancels_previous_invoices_before_creating_the_next_one(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit(
+            (string) self::CHAT,
+            25000,
+            WalletTransactionType::Gateway,
+        );
+        $previous = GatewayOrder::query()->create([
+            'token' => 'superseded-wallet-order-123456',
+            'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet',
+            'wallet_tx_id' => $transaction->id,
+            'gateway' => 'zarinpal',
+            'amount_toman' => 25000,
+            'amount_sent' => 250000,
+            'status' => 'PENDING',
+            'authority' => 'superseded-authority',
+            'pay_url' => 'https://id.zarinpal.com/pg/StartPay/superseded',
+            'created_at' => Carbon::now('Asia/Tehran')->subMinute(),
+            'updated_at' => Carbon::now('Asia/Tehran')->subMinute(),
+        ]);
+        Http::fake([
+            'https://id.zarinpal.com/pg/v4/PaymentRequest' => Http::response([
+                'data' => ['code' => 100, 'authority' => 'new-authority', 'pay_url' => 'https://id.zarinpal.com/pg/StartPay/new-authority'],
+            ], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->createOrder(
+            (string) self::CHAT,
+            'zarinpal',
+            'wallet',
+            ['amount' => 50000],
+            50000,
+        );
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame('CANCELED', $previous->fresh()->status);
+        $this->assertSame(WalletTransactionStatus::CanceledByUser, $transaction->fresh()->status);
+        $this->assertSame('WAITING', $result['order']->status);
+    }
+
+    public function test_gateway_create_lock_prevents_duplicate_provider_requests(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        $lock = Cache::lock('connectix:gateway-create:'.self::CHAT, 120);
+        $this->assertTrue($lock->get());
+
+        try {
+            $result = $this->app->make(OnlineGatewayService::class)->createOrder(
+                (string) self::CHAT,
+                'zarinpal',
+                'wallet',
+                ['amount' => 50000],
+                50000,
+            );
+            $this->assertFalse($result['ok']);
+            $this->assertStringContainsString('در حال ثبت', $result['text']);
+            $this->assertSame(0, GatewayOrder::query()->count());
+            $this->assertSame(0, WalletTransaction::query()->count());
+        } finally {
+            $lock->release();
+        }
+    }
+
     public function test_create_order_nowpayments_fake_path(): void
     {
         $this->seedNowpayments();
@@ -291,6 +447,12 @@ class GatewayPaymentFlowTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+        \DB::table('panel_settings')->insert([
+            ['setting_key' => 'gw_pub_on', 'setting_value' => '1', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_chat', 'setting_value' => '@saleschannel', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_wallet', 'setting_value' => '1', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_footer', 'setting_value' => '0', 'updated_at' => now()],
+        ]);
         $service = $this->app->make(OnlineGatewayService::class);
         Http::fake([
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
@@ -306,6 +468,316 @@ class GatewayPaymentFlowTest extends TestCase
         $second = $service->verifyAndFinalize($order->id);
         $this->assertSame('PAID', $second['status']);
         $this->assertSame(25000, $this->app->make(WalletService::class)->balance((string) self::CHAT));
+        $this->assertDatabaseHas('public_sales_announcements', ['gateway_order_id' => $order->id, 'status' => 'sent']);
+        $announcements = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage')
+            && $pair[0]['chat_id'] === '@saleschannel');
+        $this->assertCount(1, $announcements, 'A duplicate paid callback must not send a second public announcement.');
+    }
+
+    public function test_autotick_sends_late_gateway_payment_to_review_without_crediting_wallet(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit(
+            (string) self::CHAT,
+            25000,
+            WalletTransactionType::Gateway,
+        );
+        $order = GatewayOrder::query()->create([
+            'token' => 'late-autotick-order-1234567890',
+            'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet',
+            'wallet_tx_id' => $transaction->id,
+            'gateway' => 'zarinpal',
+            'amount_toman' => 25000,
+            'amount_sent' => 250000,
+            'status' => 'PENDING',
+            'authority' => 'late-autotick-authority',
+            'created_at' => now()->subMinutes(50),
+            'updated_at' => now()->subMinutes(50),
+        ]);
+        Http::fake([
+            'https://id.zarinpal.com/pg/v4/PaymentVerify' => Http::response([
+                'data' => ['code' => 100, 'ref_id' => 'late-autotick-ref'],
+            ], 200),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->sweepExpired();
+
+        $this->assertSame(1, $result['review']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'REVIEW', 'ref_id' => 'late-autotick-ref']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'PENDING']);
+        $this->assertSame(0, $this->app->make(WalletService::class)->balance((string) self::CHAT));
+    }
+
+    public function test_autotick_routes_late_paid_orders_from_all_supported_gateways_to_review(): void
+    {
+        $this->seedZarinpal();
+        $this->seedNextpay();
+        $this->seedTetraminator();
+        $this->seedTetrapay();
+        $this->makeUser();
+
+        $fixtures = [
+            ['gateway' => 'zarinpal', 'token' => 'late-zarinpal-autotick-123456', 'authority' => 'late-zp-authority', 'age' => 50],
+            ['gateway' => 'nextpay', 'token' => 'late-nextpay-autotick-123456', 'authority' => 'late-np-authority', 'age' => 50],
+            ['gateway' => 'tetraminator', 'token' => 'late-tetraminator-autotick-12345', 'authority' => 'late-tetra-payid', 'age' => 70],
+            ['gateway' => 'tetrapay', 'token' => 'late-tetrapay-autotick-1234567', 'authority' => 'late-tetrapay-token', 'age' => 50],
+        ];
+        $orders = [];
+        foreach ($fixtures as $fixture) {
+            $transaction = $this->app->make(WalletService::class)->createPendingDeposit(
+                (string) self::CHAT,
+                25000,
+                WalletTransactionType::Gateway,
+            );
+            $orders[$fixture['gateway']] = GatewayOrder::query()->create([
+                'token' => $fixture['token'],
+                'chat_id' => (string) self::CHAT,
+                'kind' => 'wallet',
+                'wallet_tx_id' => $transaction->id,
+                'gateway' => $fixture['gateway'],
+                'amount_toman' => 25000,
+                'amount_sent' => 250000,
+                'status' => 'PENDING',
+                'authority' => $fixture['authority'],
+                'created_at' => now()->subMinutes($fixture['age']),
+                'updated_at' => now()->subMinutes($fixture['age']),
+            ]);
+        }
+
+        Http::fake(function (HttpRequest $request) use ($orders) {
+            if (str_contains($request->url(), 'PaymentVerify')) {
+                return Http::response(['data' => ['code' => 100, 'ref_id' => 'late-zp-ref']], 200);
+            }
+            if (str_contains($request->url(), 'api.nextpay.ir')) {
+                return Http::response(['code' => 0, 'Shaparak_Ref_Id' => 'late-np-ref'], 200);
+            }
+            if (str_contains($request->url(), 'api.tetraminator.com')) {
+                return Http::response(['status' => true, 'payment_status' => 'paid', 'pay_id' => 'late-tetra-payid', 'amount' => 250000], 200);
+            }
+            if (str_contains($request->url(), 'api.tetra98.com')) {
+                $token = $orders['tetrapay']->authority;
+
+                return Http::response(['status' => 'paid', 'token' => $token, 'order_id' => 'GW'.$orders['tetrapay']->token, 'amount' => '250000'], 200);
+            }
+
+            return Http::response(['ok' => true, 'result' => true], 200);
+        });
+
+        $result = $this->app->make(OnlineGatewayService::class)->sweepExpired(10);
+
+        $this->assertSame(4, $result['review']);
+        foreach ($orders as $order) {
+            $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'REVIEW']);
+            $this->assertDatabaseHas('wallet_transactions', ['id' => $order->wallet_tx_id, 'status' => 'PENDING']);
+        }
+        $this->assertSame(0, $this->app->make(WalletService::class)->balance((string) self::CHAT));
+    }
+
+    public function test_late_payment_add_credits_once_and_notifies_the_customer_once(): void
+    {
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'late-credit-idempotent-order-123', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'zarinpal',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'REVIEW',
+            'authority' => 'late-credit-authority', 'ref_id' => 'late-credit-ref', 'note' => 'late_payment',
+            'created_at' => now()->subMinutes(50), 'updated_at' => now(),
+        ]);
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200)]);
+
+        $service = $this->app->make(OnlineGatewayService::class);
+        $first = $service->resolveLatePayment((int) $order->id, 'add');
+        $second = $service->resolveLatePayment((int) $order->id, 'add');
+
+        $this->assertSame('credited', $first['status']);
+        $this->assertSame('already', $second['status']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'CREDITED']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'SUCCESS']);
+        $this->assertSame(25000, $this->app->make(WalletService::class)->balance((string) self::CHAT));
+        $customerMessages = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage') && (string) $pair[0]['chat_id'] === (string) self::CHAT);
+        $this->assertCount(1, $customerMessages);
+    }
+
+    public function test_late_payment_skip_closes_finance_without_customer_notification(): void
+    {
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'late-skip-order-123456789012', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'zarinpal',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'REVIEW',
+            'authority' => 'late-skip-authority', 'note' => 'late_payment',
+            'created_at' => now()->subMinutes(50), 'updated_at' => now(),
+        ]);
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200)]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->resolveLatePayment((int) $order->id, 'skip');
+
+        $this->assertSame('skipped', $result['status']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'DISMISSED']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'CANCLED_BY_USER']);
+        $this->assertCount(0, Http::recorded(), 'Skip is deliberately silent to the customer.');
+    }
+
+    public function test_late_payment_callback_is_restricted_to_configured_bot_admins(): void
+    {
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'late-unauthorized-order-123456', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'zarinpal',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'REVIEW',
+            'authority' => 'late-unauthorized-authority', 'note' => 'late_payment',
+            'created_at' => now()->subMinutes(50), 'updated_at' => now(),
+        ]);
+        $update = TelegramUpdate::fromArray([
+            'update_id' => 999,
+            'callback_query' => [
+                'id' => 'late-unauthorized-callback',
+                'from' => ['id' => self::CHAT, 'is_bot' => false, 'first_name' => 'Customer'],
+                'message' => ['message_id' => 42, 'chat' => ['id' => self::CHAT], 'text' => 'late payment'],
+                'data' => 'gw_late:'.$order->id.':add',
+            ],
+        ]);
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200)]);
+
+        app(GatewayHandler::class)->handle($update, User::query()->where('chat_id', (string) self::CHAT)->firstOrFail());
+
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'REVIEW']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'PENDING']);
+    }
+
+    public function test_expiry_sweep_closes_a_definitively_unpaid_invoice_at_the_first_due_sweep(): void
+    {
+        $this->seedTetraminator();
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'tetra-definitive-unpaid-123456', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'tetraminator',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'PENDING',
+            'authority' => 'tetra-unpaid-payid', 'created_at' => now()->subMinutes(63), 'updated_at' => now()->subMinutes(63),
+        ]);
+        Http::fake([
+            'https://api.tetraminator.com/v1/payment/inquiry/*' => Http::response(['status' => true, 'payment_status' => 'pending'], 200),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->sweepExpired();
+
+        $this->assertSame(1, $result['expired']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'EXPIRED']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'CANCLED_BY_USER']);
+    }
+
+    public function test_expiry_sweep_retries_an_ambiguous_provider_error_for_the_v8_grace_window(): void
+    {
+        $this->seedTetraminator();
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'tetra-ambiguous-error-123456', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'tetraminator',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'PENDING',
+            'authority' => 'tetra-error-payid', 'created_at' => now()->subMinutes(65), 'updated_at' => now()->subMinutes(65),
+        ]);
+        Http::fake([
+            'https://api.tetraminator.com/v1/payment/inquiry/*' => Http::response(['status' => false], 503),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->sweepExpired();
+
+        $this->assertSame(0, $result['expired']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'PENDING']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'PENDING']);
+    }
+
+    public function test_stale_late_payment_is_reported_to_admin_but_not_messaged_to_customer(): void
+    {
+        $this->seedTetraminator();
+        $this->makeUser();
+        $transaction = $this->app->make(WalletService::class)->createPendingDeposit((string) self::CHAT, 25000, WalletTransactionType::Gateway);
+        $order = GatewayOrder::query()->create([
+            'token' => 'tetra-stale-late-payment-12345', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'tetraminator',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'PENDING',
+            'authority' => 'tetra-stale-payid', 'created_at' => now()->subDays(3), 'updated_at' => now()->subDays(3),
+        ]);
+        Http::fake([
+            'https://api.tetraminator.com/v1/payment/inquiry/*' => Http::response(['status' => true, 'payment_status' => 'paid', 'pay_id' => 'tetra-stale-payid', 'amount' => 250000], 200),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->sweepExpired();
+
+        $this->assertSame(1, $result['review']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'REVIEW']);
+        $customerMessages = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage') && (string) $pair[0]['chat_id'] === (string) self::CHAT);
+        $this->assertCount(0, $customerMessages);
+    }
+
+    public function test_autotick_recovers_a_missed_paid_admin_notification_once(): void
+    {
+        $this->makeUser();
+        $order = GatewayOrder::query()->create([
+            'token' => 'missed-paid-notice-order-123456', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'gateway' => 'zarinpal', 'amount_toman' => 25000, 'amount_sent' => 250000,
+            'status' => 'COMPLETED', 'authority' => 'missed-paid-authority', 'ref_id' => 'missed-paid-ref',
+            'created_at' => now()->subMinutes(10), 'updated_at' => now()->subMinutes(4), 'paid_at' => now()->subMinutes(4),
+        ]);
+        Cache::put('connectix:gateway-paid-notify:epoch', now()->subHour()->format('Y-m-d H:i:s'), now()->addDay());
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200)]);
+
+        $service = $this->app->make(OnlineGatewayService::class);
+        $service->autoVerifyPending();
+        Cache::forget('connectix:gateway-auto-verify:cadence');
+        $service->autoVerifyPending();
+
+        $adminMessages = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage') && (string) $pair[0]['chat_id'] === '1');
+        $this->assertCount(1, $adminMessages);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'COMPLETED']);
+    }
+
+    public function test_public_sales_telegram_failure_never_changes_paid_wallet_settlement(): void
+    {
+        $this->seedZarinpal();
+        $this->makeUser();
+        $transaction = WalletTransaction::query()->create([
+            'wallet_id' => Wallet::query()->where('chat_id', (string) self::CHAT)->first()->id,
+            'amount' => '25000', 'operation' => 'INCREASE', 'chat_id' => (string) self::CHAT,
+            'status' => 'PENDING', 'type' => 'GATEWAY', 'created_at' => now(),
+        ]);
+        $order = GatewayOrder::query()->create([
+            'token' => 'public-failure-order-1234567890', 'chat_id' => (string) self::CHAT,
+            'kind' => 'wallet', 'wallet_tx_id' => $transaction->id, 'gateway' => 'zarinpal',
+            'amount_toman' => 25000, 'amount_sent' => 250000, 'status' => 'WAITING',
+            'authority' => 'public-failure-authority', 'pay_url' => 'https://id.zarinpal.com/pg/StartPay/public-failure-authority',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        \DB::table('panel_settings')->insert([
+            ['setting_key' => 'gw_pub_on', 'setting_value' => '1', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_chat', 'setting_value' => '@saleschannel', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_wallet', 'setting_value' => '1', 'updated_at' => now()],
+            ['setting_key' => 'gw_pub_footer', 'setting_value' => '0', 'updated_at' => now()],
+        ]);
+        Http::fake([
+            'https://id.zarinpal.com/pg/v4/PaymentVerify' => Http::response(['data' => ['code' => 100, 'ref_id' => 'paid-ref']], 200),
+            'https://api.telegram.org/*/sendMessage' => Http::response(['ok' => false, 'description' => 'Forbidden'], 403),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => true], 200),
+        ]);
+
+        $result = $this->app->make(OnlineGatewayService::class)->verifyAndFinalize((int) $order->id);
+
+        $this->assertSame('PAID', $result['status']);
+        $this->assertDatabaseHas('gateway_orders', ['id' => $order->id, 'status' => 'COMPLETED']);
+        $this->assertDatabaseHas('wallet_transactions', ['id' => $transaction->id, 'status' => 'SUCCESS']);
+        $this->assertSame(25000, $this->app->make(WalletService::class)->balance((string) self::CHAT));
+        $this->assertDatabaseHas('public_sales_announcements', ['gateway_order_id' => $order->id, 'status' => 'failed']);
     }
 
     public function test_verify_and_finalize_unknown_status_returns_failed(): void
@@ -378,6 +850,10 @@ class GatewayPaymentFlowTest extends TestCase
     {
         $this->seedZarinpal();
         $this->makeUser();
+        $this->app->make(PanelSettingsService::class)->saveOverrides([
+            'gw_pub_on' => '1', 'gw_pub_chat' => '@saleschannel', 'gw_pub_wallet' => '0',
+            'gw_pub_amount' => '0', 'gw_pub_footer' => '0',
+        ]);
         $service = $this->app->make(OnlineGatewayService::class);
 
         Http::fake([
@@ -440,10 +916,17 @@ class GatewayPaymentFlowTest extends TestCase
             'id' => 'client-uuid-11',
             'chat_id' => (string) self::CHAT,
         ]);
+        $this->assertDatabaseHas('public_sales_announcements', [
+            'gateway_order_id' => $created['order']->id,
+            'status' => 'sent',
+        ]);
 
         $again = $service->verifyAndFinalize((int) $created['order']->id);
         $this->assertSame('PAID', $again['status']);
         $this->assertSame(1, Client::query()->whereKey('client-uuid-11')->count());
+        $salesMessages = Http::recorded()->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/sendMessage')
+            && ($pair[0]['chat_id'] ?? null) === '@saleschannel');
+        $this->assertCount(1, $salesMessages, 'A duplicate paid callback must not publish the same sale twice.');
     }
 
     public function test_a_failed_gateway_creation_marks_its_pending_wallet_ledger_failed(): void
@@ -696,6 +1179,9 @@ class GatewayPaymentFlowTest extends TestCase
         $this->assertSame(100000, $created['order']->amount_sent);
         $this->assertSame(100000, $created['order']->payable_toman);
         $this->assertSame('https://t.me/connectixbot?start=tm123456', $created['order']->extra_url);
+        $expiresAt = Carbon::parse((string) $created['order']->getRawOriginal('gateway_expires_at'), 'Asia/Tehran');
+        $createdAt = Carbon::parse((string) $created['order']->getRawOriginal('created_at'), 'Asia/Tehran');
+        $this->assertEqualsWithDelta(3600, abs($expiresAt->diffInSeconds($createdAt)), 1);
 
         $settled = $service->verifyAndFinalize((int) $created['order']->id);
 

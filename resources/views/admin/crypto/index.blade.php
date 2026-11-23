@@ -100,6 +100,17 @@
             </div>
         @endforeach
 
+        <div class="card space-y-4">
+            <h2>متن پیام‌های ربات (پرداخت کریپتو)</h2>
+            <p class="muted">برای جایگزینی کل متن از تلگرام استفاده کنید؛ ایموجی‌های پرمیوم و قالب‌بندی مجاز (بولد، ایتالیک، زیرخط، خط‌خورده و کد) حفظ می‌شوند. متغیرهای داخل آکولاد را مطابق نیاز نگه دارید.</p>
+            @foreach ($messages as $key => $defaultText)
+                <label class="block text-sm font-bold">
+                    <span dir="ltr">{{ $key }}</span>
+                    <textarea name="crypto_messages[{{ $key }}]" data-premium-emoji="text" data-premium-save="crypto:{{ $key }}" rows="{{ max(2, min(8, substr_count($defaultText, "\n") + 2)) }}" class="mt-1 w-full rounded-xl border border-gray-300 p-3 font-normal">{{ $defaultText }}</textarea>
+                </label>
+            @endforeach
+        </div>
+
         <div class="card">
             <div class="row row-spaced">
                 <p class="muted">قبل از استفاده از نرخ خودکار، آن را با نرخ واقعی بازار مقایسه کنید. این صفحه نرخ را زنده صدا نمی‌زند؛ بررسی نرخ روی بلاکچین با خودِ ربات انجام می‌شود.</p>

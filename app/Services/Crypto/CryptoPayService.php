@@ -8,12 +8,16 @@ use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Models\CryptoHash;
 use App\Models\CryptoPayment;
+use App\Models\PanelSetting;
+use App\Services\Telegram\TelegramService;
 use App\Services\Wallet\WalletService;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * The bot side of the TRX/TON payment flow.
@@ -237,13 +241,55 @@ class CryptoPayService
      */
     public function msg(string $key, array $vars = []): string
     {
-        $template = self::MESSAGES[$key] ?? '';
+        $template = (string) (PanelSetting::query()->where('setting_key', 'crypto_message_'.$key)->value('setting_value') ?? self::MESSAGES[$key] ?? '');
 
         foreach ($vars as $name => $value) {
             $template = str_replace('{'.$name.'}', (string) $value, $template);
         }
 
         return $template;
+    }
+
+    /** Defaults exposed to the admin text editor and EmojiAssignmentService. */
+    public static function messageDefaults(): array
+    {
+        return self::MESSAGES;
+    }
+
+    /** @return array<string, string> Built-in defaults merged with admin overrides. */
+    public static function messageTexts(): array
+    {
+        $texts = self::MESSAGES;
+        $overrides = PanelSetting::query()
+            ->whereIn('setting_key', array_map(static fn (string $key): string => 'crypto_message_'.$key, array_keys(self::MESSAGES)))
+            ->pluck('setting_value', 'setting_key');
+        foreach (array_keys(self::MESSAGES) as $key) {
+            $stored = $overrides['crypto_message_'.$key] ?? null;
+            if (is_string($stored)) {
+                $texts[$key] = $stored;
+            }
+        }
+
+        return $texts;
+    }
+
+    /** Save one allowlisted crypto flow message; blank restores its built-in default. */
+    public static function saveText(string $key, string $text): bool
+    {
+        if (! array_key_exists($key, self::MESSAGES)) {
+            return false;
+        }
+        if (trim($text) === '') {
+            PanelSetting::query()->where('setting_key', 'crypto_message_'.$key)->delete();
+
+            return true;
+        }
+        PanelSetting::query()->updateOrInsert(
+            ['setting_key' => 'crypto_message_'.$key],
+            ['setting_value' => mb_substr($text, 0, 3500), 'updated_at' => now()],
+        );
+
+        return true;
     }
 
     public static function h(string|int|null $value): string
@@ -349,6 +395,21 @@ class CryptoPayService
      */
     public function createOrder(string $chatId, string $network, string $mode = 'buy', array $state = []): array
     {
+        $lock = Cache::lock('connectix:crypto-create:'.$chatId, 180);
+        if (! $lock->get()) {
+            return $this->fail($this->msg('checking'), $this->homeKb());
+        }
+
+        try {
+            return $this->createOrderLocked($chatId, $network, $mode, $state);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-create:{chatId}. */
+    private function createOrderLocked(string $chatId, string $network, string $mode, array $state): array
+    {
         if (! isset(self::nets()[$network]) || ! $this->isEnabled() || ! isset($this->activeNets()[$network])) {
             return $this->fail($this->msg('err_net_inactive'));
         }
@@ -404,7 +465,12 @@ class CryptoPayService
             ->where('status', self::STATUS_WAITING)
             ->whereNull('submitted_hash')
             ->get() as $previous) {
-            $this->cancelRow($previous);
+            if (! $this->cancelRow($previous)) {
+                $fresh = $previous->fresh();
+                if ($fresh !== null && $fresh->status === self::STATUS_WAITING && blank($fresh->submitted_hash)) {
+                    return $this->fail($this->msg('checking'), $this->homeKb());
+                }
+            }
         }
 
         // ---- the money-side record -----------------------------------------
@@ -487,6 +553,21 @@ class CryptoPayService
      */
     public function refreshOrder(int $orderId, string $chatId): array
     {
+        $lock = Cache::lock('connectix:crypto-order:'.$orderId, 180);
+        if (! $lock->get()) {
+            return ['text' => $this->msg('checking'), 'kb' => $this->waitKb($orderId)];
+        }
+
+        try {
+            return $this->refreshOrderLocked($orderId, $chatId);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function refreshOrderLocked(int $orderId, string $chatId): array
+    {
         $order = $this->ownedOrder($orderId, $chatId);
 
         if ($order === null) {
@@ -520,17 +601,32 @@ class CryptoPayService
      */
     public function cancelOrder(int $orderId, string $chatId): array
     {
+        $lock = Cache::lock('connectix:crypto-order:'.$orderId, 180);
+        if (! $lock->get()) {
+            return ['text' => $this->msg('checking'), 'kb' => $this->waitKb($orderId)];
+        }
+
+        try {
+            return $this->cancelOrderLocked($orderId, $chatId);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function cancelOrderLocked(int $orderId, string $chatId): array
+    {
         $order = $this->ownedOrder($orderId, $chatId);
 
         if ($order === null) {
             return ['text' => $this->msg('err_not_yours'), 'kb' => $this->homeKb()];
         }
 
-        if ($this->cancelRow($order)) {
+        if ($this->cancelRowLocked($order)) {
             return ['text' => $this->msg('order_canceled'), 'kb' => $this->homeKb()];
         }
 
-        return ['text' => $this->statusText($order), 'kb' => $this->homeKb()];
+        return ['text' => $this->statusText($order->fresh() ?? $order), 'kb' => $this->homeKb()];
     }
 
     // -----------------------------------------------------------------
@@ -545,6 +641,25 @@ class CryptoPayService
      */
     public function submitHash(string $chatId, ?string $text, ?int $orderId): array
     {
+        if ($orderId === null) {
+            return $this->res('missing', $this->msg('order_inactive'), $this->homeKb());
+        }
+
+        $lock = Cache::lock('connectix:crypto-order:'.$orderId, 180);
+        if (! $lock->get()) {
+            return $this->res(self::STATUS_WAITING, $this->msg('checking'), $this->waitKb($orderId));
+        }
+
+        try {
+            return $this->submitHashLocked($chatId, $text, $orderId);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function submitHashLocked(string $chatId, ?string $text, int $orderId): array
+    {
         $order = $orderId !== null ? CryptoPayment::query()->find($orderId) : null;
 
         if ($order === null || (string) $order->chat_id !== (string) $chatId) {
@@ -558,12 +673,16 @@ class CryptoPayService
         // A hash is already under verification: re-check instead of taking a
         // new one, which is what the fork's WAITING branch did.
         if ($order->submitted_hash !== null) {
-            return $this->verify((int) $order->id);
+            return $this->verifyLocked((int) $order->id);
         }
 
         if ($this->epoch($order, 'expires_at') !== null
             && time() > $this->epoch($order, 'expires_at') + self::GRACE_SECONDS) {
-            $this->expireRow($order);
+            if (! $this->expireRowLocked($order)) {
+                $fresh = $order->fresh() ?? $order;
+
+                return $this->res($fresh->status, $this->statusText($fresh), $this->homeKb());
+            }
 
             return $this->res(self::STATUS_EXPIRED, $this->msg('order_expired_input'), $this->homeKb());
         }
@@ -604,7 +723,7 @@ class CryptoPayService
             'updated_at' => $this->now(),
         ])->save();
 
-        $result = $this->verify((int) $order->id);
+        $result = $this->verifyLocked((int) $order->id);
 
         return $result['text'] !== ''
             ? $result
@@ -622,6 +741,21 @@ class CryptoPayService
      * @return array{status: string, text: string, kb: array<int, array<int, array<string, string>>>}
      */
     public function verify(int $orderId): array
+    {
+        $lock = Cache::lock('connectix:crypto-order:'.$orderId, 180);
+        if (! $lock->get()) {
+            return $this->res(self::STATUS_WAITING, $this->msg('checking'), $this->waitKb($orderId));
+        }
+
+        try {
+            return $this->verifyLocked($orderId);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function verifyLocked(int $orderId): array
     {
         $order = CryptoPayment::query()->find($orderId);
 
@@ -657,6 +791,84 @@ class CryptoPayService
         }
 
         return $this->res($order->status, $this->statusText($order));
+    }
+
+    /** v8 AutoTick poller: verify submitted hashes and expire only hashless orders. */
+    public function pollPending(int $limit = 15): array
+    {
+        if (! Cache::add('connectix:crypto-poll:cadence', 1, now()->addSeconds(20))) {
+            return ['checked' => 0, 'expired' => 0, 'skipped' => true];
+        }
+
+        $checked = 0;
+        $expired = 0;
+        $now = Carbon::now('Asia/Tehran');
+        $cutoff = $now->copy()->subSeconds(20)->format('Y-m-d H:i:s');
+        $ids = CryptoPayment::query()->where('status', self::STATUS_WAITING)
+            ->where(fn ($query) => $query->whereNull('last_check_at')->orWhere('last_check_at', '<=', $cutoff))
+            ->orderBy('id')->limit(max(1, min(50, $limit)))->pluck('id');
+
+        foreach ($ids as $id) {
+            try {
+                $claimed = CryptoPayment::query()->whereKey($id)->where('status', self::STATUS_WAITING)
+                    ->where(fn ($query) => $query->whereNull('last_check_at')->orWhere('last_check_at', '<=', $cutoff))
+                    ->update(['last_check_at' => $now->format('Y-m-d H:i:s')]);
+                if ($claimed !== 1) {
+                    continue;
+                }
+
+                $result = $this->verify((int) $id);
+                $order = CryptoPayment::query()->find($id);
+                $checked++;
+                if ($order !== null && in_array($result['status'], [self::STATUS_REVIEW, self::STATUS_REJECTED], true) && trim((string) $result['text']) !== '') {
+                    app(TelegramService::class)->sendMessage((string) $order->chat_id, (string) $result['text'], [
+                        'parse_mode' => 'HTML',
+                        'reply_markup' => $result['kb'] !== [] ? ['inline_keyboard' => $result['kb']] : null,
+                    ]);
+                }
+            } catch (\Throwable $exception) {
+                Log::warning('Crypto AutoTick poll failed.', ['order_id' => $id, 'exception' => $exception::class]);
+            }
+        }
+
+        // Laravel represents v8's AWAITING_HASH as WAITING + no submitted hash.
+        $expiredIds = CryptoPayment::query()->where('status', self::STATUS_WAITING)
+            ->where(fn ($query) => $query->whereNull('submitted_hash')->orWhere('submitted_hash', ''))
+            ->where('expires_at', '<', $now->copy()->subSeconds(self::GRACE_SECONDS)->format('Y-m-d H:i:s'))
+            ->orderBy('id')->limit(max(1, min(50, $limit)))->pluck('id');
+
+        foreach ($expiredIds as $id) {
+            $lock = Cache::lock('connectix:crypto-order:'.$id, 180);
+            if (! $lock->get()) {
+                continue;
+            }
+            try {
+                $order = DB::transaction(function () use ($id): ?CryptoPayment {
+                    $locked = CryptoPayment::query()->whereKey($id)->lockForUpdate()->first();
+                    if ($locked === null || $locked->status !== self::STATUS_WAITING || trim((string) $locked->submitted_hash) !== '') {
+                        return null;
+                    }
+                    $locked->forceFill(['status' => self::STATUS_EXPIRED, 'updated_at' => $this->now()])->save();
+
+                    return $locked;
+                });
+                if ($order === null) {
+                    continue;
+                }
+                $this->rejectPending((string) $order->chat_id, (string) $order->kind, $order->payment_id, $order->wallet_tx_id, false);
+                app(TelegramService::class)->sendMessage((string) $order->chat_id, $this->msg('order_expired_cron'), [
+                    'parse_mode' => 'HTML',
+                    'reply_markup' => ['inline_keyboard' => $this->homeKb()],
+                ]);
+                $expired++;
+            } catch (\Throwable $exception) {
+                Log::warning('Crypto AutoTick expiry failed.', ['order_id' => $id, 'exception' => $exception::class]);
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return ['checked' => $checked, 'expired' => $expired, 'skipped' => false];
     }
 
     /**
@@ -857,6 +1069,21 @@ class CryptoPayService
      */
     public function adminDecide(int $orderId, bool $approve, string $by = ''): array
     {
+        $lock = Cache::lock('connectix:crypto-order:'.$orderId, 180);
+        if (! $lock->get()) {
+            return ['ok' => false, 'message' => 'این سفارش در حال بررسی است؛ چند لحظه دیگر دوباره تلاش کنید.'];
+        }
+
+        try {
+            return $this->adminDecideLocked($orderId, $approve, $by);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function adminDecideLocked(int $orderId, bool $approve, string $by): array
+    {
         $order = CryptoPayment::query()->find($orderId);
 
         if ($order === null) {
@@ -1001,33 +1228,66 @@ class CryptoPayService
     /** @return bool whether the order actually was cancelled */
     private function cancelRow(CryptoPayment $order): bool
     {
-        if ($order->status !== self::STATUS_WAITING) {
+        $lock = Cache::lock('connectix:crypto-order:'.$order->id, 180);
+        if (! $lock->get()) {
             return false;
         }
 
-        $order->forceFill([
-            'status' => self::STATUS_CANCELED,
-            'updated_at' => $this->now(),
-        ])->save();
+        try {
+            return $this->cancelRowLocked($order);
+        } finally {
+            $lock->release();
+        }
+    }
 
-        $this->rejectPending((string) $order->chat_id, $order->kind, $order->payment_id, $order->wallet_tx_id);
+    /** Caller must hold connectix:crypto-order:{id}. */
+    private function cancelRowLocked(CryptoPayment $order): bool
+    {
+        $cancelled = DB::transaction(function () use ($order): ?CryptoPayment {
+            $locked = CryptoPayment::query()->whereKey($order->id)->lockForUpdate()->first();
+            if ($locked === null || $locked->status !== self::STATUS_WAITING || filled($locked->submitted_hash)) {
+                return null;
+            }
+
+            $locked->forceFill([
+                'status' => self::STATUS_CANCELED,
+                'updated_at' => $this->now(),
+            ])->save();
+
+            return $locked;
+        });
+
+        if ($cancelled === null) {
+            return false;
+        }
+
+        $this->rejectPending((string) $cancelled->chat_id, $cancelled->kind, $cancelled->payment_id, $cancelled->wallet_tx_id);
 
         return true;
     }
 
     /** @return bool whether the order actually expired */
-    private function expireRow(CryptoPayment $order): bool
+    private function expireRowLocked(CryptoPayment $order): bool
     {
-        if ($order->status !== self::STATUS_WAITING) {
+        $expired = DB::transaction(function () use ($order): ?CryptoPayment {
+            $locked = CryptoPayment::query()->whereKey($order->id)->lockForUpdate()->first();
+            if ($locked === null || $locked->status !== self::STATUS_WAITING || filled($locked->submitted_hash)) {
+                return null;
+            }
+
+            $locked->forceFill([
+                'status' => self::STATUS_EXPIRED,
+                'updated_at' => $this->now(),
+            ])->save();
+
+            return $locked;
+        });
+
+        if ($expired === null) {
             return false;
         }
 
-        $order->forceFill([
-            'status' => self::STATUS_EXPIRED,
-            'updated_at' => $this->now(),
-        ])->save();
-
-        $this->rejectPending((string) $order->chat_id, $order->kind, $order->payment_id, $order->wallet_tx_id);
+        $this->rejectPending((string) $expired->chat_id, $expired->kind, $expired->payment_id, $expired->wallet_tx_id);
 
         return true;
     }

@@ -225,6 +225,105 @@ class CryptoPaymentFlowTest extends TestCase
         $this->assertStringContainsString('120,000', $screen['text']);
     }
 
+    public function test_autotick_expires_only_hashless_crypto_orders_after_the_grace_period(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $created = $this->createOrder('trx', $this->purchaseState());
+        $order = $created['order'];
+        $order->forceFill([
+            'expires_at' => Carbon::now('Asia/Tehran')->subSeconds(CryptoPayService::GRACE_SECONDS + 1)->format('Y-m-d H:i:s'),
+        ])->save();
+
+        $result = $this->service()->pollPending();
+
+        $this->assertSame(1, $result['expired']);
+        $this->assertDatabaseHas('crypto_payments', ['id' => $order->id, 'status' => CryptoPayService::STATUS_EXPIRED]);
+        $this->assertDatabaseHas('payments', ['id' => $order->payment_id, 'is_paid' => '0']);
+    }
+
+    public function test_user_and_admin_verification_share_the_autotick_order_lock(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $order = $this->createOrder('trx', $this->purchaseState())['order'];
+        $lock = Cache::lock('connectix:crypto-order:'.$order->id, 180);
+        $this->assertTrue($lock->get());
+
+        try {
+            $result = $this->service()->verify((int) $order->id);
+            $admin = $this->service()->adminDecide((int) $order->id, true, 'test');
+
+            $this->assertSame(CryptoPayService::STATUS_WAITING, $result['status']);
+            $this->assertFalse($admin['ok']);
+            $this->assertDatabaseHas('crypto_payments', ['id' => $order->id, 'status' => CryptoPayService::STATUS_WAITING]);
+            $this->assertCount(0, Http::recorded(), 'Neither path may reach the chain or money finalizer while the shared order lock is held.');
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_create_order_uses_a_per_chat_lock_to_prevent_duplicate_invoices(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $lock = Cache::lock('connectix:crypto-create:'.self::CHAT, 180);
+        $this->assertTrue($lock->get());
+
+        try {
+            $result = $this->createOrder('trx', $this->purchaseState());
+            $this->assertFalse($result['ok']);
+            $this->assertDatabaseCount('crypto_payments', 0);
+            $this->assertDatabaseCount('payments', 0);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_cancel_refresh_and_hash_submission_wait_for_the_shared_order_lock(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $order = $this->createOrder('trx', $this->purchaseState())['order'];
+        $lock = Cache::lock('connectix:crypto-order:'.$order->id, 180);
+        $this->assertTrue($lock->get());
+
+        try {
+            $cancel = $this->service()->cancelOrder((int) $order->id, self::CHAT);
+            $refresh = $this->service()->refreshOrder((int) $order->id, self::CHAT);
+            $submit = $this->service()->submitHash(self::CHAT, str_repeat('ab12cd34', 8), (int) $order->id);
+
+            $this->assertStringContainsString('بررسی', $cancel['text']);
+            $this->assertStringContainsString('بررسی', $refresh['text']);
+            $this->assertSame(CryptoPayService::STATUS_WAITING, $submit['status']);
+            $this->assertStringContainsString('بررسی', $submit['text']);
+            $this->assertDatabaseHas('crypto_payments', [
+                'id' => $order->id,
+                'status' => CryptoPayService::STATUS_WAITING,
+                'submitted_hash' => null,
+            ]);
+            $this->assertDatabaseHas('payments', ['id' => $order->payment_id, 'is_paid' => null]);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_canceling_an_unsubmitted_order_closes_its_financial_row_once(): void
+    {
+        $this->configure();
+        $this->makeUser();
+        $order = $this->createOrder('trx', $this->purchaseState())['order'];
+
+        $first = $this->service()->cancelOrder((int) $order->id, self::CHAT);
+        $again = $this->service()->cancelOrder((int) $order->id, self::CHAT);
+
+        $this->assertStringContainsString('لغو', $first['text']);
+        $this->assertSame(CryptoPayService::STATUS_CANCELED, $order->fresh()->status);
+        $this->assertSame(CryptoPayService::STATUS_CANCELED, $order->fresh()->status);
+        $this->assertDatabaseHas('payments', ['id' => $order->payment_id, 'is_paid' => '0']);
+        $this->assertStringContainsString('لغو', $again['text']);
+    }
+
     public function test_it_stores_the_ton_units_and_the_wallet_pending_transaction(): void
     {
         $this->configure([

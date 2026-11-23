@@ -62,6 +62,10 @@ class GatewayHandler implements UpdateHandler
                 $this->cancelOrder($update, $user, (int) ($parts[1] ?? 0));
 
                 return;
+            case 'late':
+                $this->resolveLatePayment($update, $user, (int) ($parts[1] ?? 0), $parts[2] ?? '');
+
+                return;
         }
     }
 
@@ -133,12 +137,32 @@ class GatewayHandler implements UpdateHandler
 
         if (in_array($order->status, ['PENDING', 'WAITING'], true)) {
             $this->gateways->markFailed($orderId, 'CANCELED');
-            $this->render($update, $user, '❌ سفارش لغو شد.', [['text' => '🏡 | خانه', 'callback_data' => 'main_menu']]);
+            $fresh = GatewayOrder::query()->find($orderId);
+            $text = $fresh?->status === 'CANCELED' ? '❌ سفارش لغو شد.' : ($fresh ? $this->gateways->statusText($fresh) : 'وضعیت سفارش مشخص نشد.');
+            $this->render($update, $user, $text, [['text' => '🏡 | خانه', 'callback_data' => 'main_menu']]);
 
             return;
         }
 
         $this->render($update, $user, $this->gateways->statusText($order), [['text' => '🏡 | خانه', 'callback_data' => 'main_menu']]);
+    }
+
+    private function resolveLatePayment(TelegramUpdate $update, User $user, int $orderId, string $action): void
+    {
+        $guard = AdminGuard::fromSettings($this->settings);
+        if (! $guard->isAdmin($update->fromUserId())) {
+            $this->render($update, $user, self::FORBIDDEN, []);
+
+            return;
+        }
+
+        $result = $this->gateways->resolveLatePayment($orderId, $action);
+        $keyboard = $result['keyboard'] ?? [];
+        if ($keyboard === []) {
+            $keyboard = [['text' => '🏡 | خانه', 'callback_data' => 'main_menu']];
+        }
+
+        $this->render($update, $user, (string) ($result['message'] ?? 'وضعیت پرداخت مشخص نشد.'), $keyboard);
     }
 
     private function render(TelegramUpdate $update, User $user, string $text, array $rows): void

@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\Crypto\CryptoConfigService;
+use App\Services\Crypto\CryptoPayService;
 use App\Services\Panel\PanelSettingsService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -36,6 +37,7 @@ class AdminCryptoController extends Controller
             'appName' => app(PanelSettingsService::class)->appName(),
             'settings' => $settings,
             'networks' => CryptoConfigService::NETWORKS,
+            'messages' => CryptoPayService::messageTexts(),
         ]);
     }
 
@@ -62,6 +64,8 @@ class AdminCryptoController extends Controller
             'networks.ton.rate_toman' => ['nullable', 'numeric'],
             'networks.ton.api_key' => ['nullable', 'string', 'max:255'],
             'networks.ton.api_base' => ['nullable', 'string', 'max:255'],
+            'crypto_messages' => ['nullable', 'array'],
+            'crypto_messages.*' => ['nullable', 'string', 'max:3500'],
         ]);
 
         $payload = [
@@ -80,6 +84,11 @@ class AdminCryptoController extends Controller
 
         try {
             $this->crypto->save($payload);
+            foreach ((array) ($validated['crypto_messages'] ?? []) as $key => $text) {
+                if (array_key_exists((string) $key, CryptoPayService::messageDefaults())) {
+                    CryptoPayService::saveText((string) $key, (string) $text);
+                }
+            }
         } catch (ValidationException $e) {
             return back()->withErrors($e->errors())->withInput();
         }

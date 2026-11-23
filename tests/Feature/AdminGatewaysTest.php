@@ -194,6 +194,109 @@ class AdminGatewaysTest extends TestCase
         $this->assertDatabaseHas('payment_gateways', ['gateway_name' => 'tetraminator', 'is_active' => '0']);
     }
 
+    public function test_public_sales_settings_and_emoji_slots_are_saved_on_the_gateway_page(): void
+    {
+        $admin = $this->makeAdmin();
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.public-sales'), [
+                'chat' => '@saleschannel', 'on' => '1', 'wallet' => '1', 'amount' => '1',
+                'emojis' => ['title' => ['emoji' => '✨', 'custom' => '123456']],
+            ])
+            ->assertRedirect(route('admin.gateways.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_pub_on', 'setting_value' => '1']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_pub_chat', 'setting_value' => '@saleschannel']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_pub_wallet', 'setting_value' => '1']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_pub_amount', 'setting_value' => '1']);
+        $emojis = json_decode((string) \DB::table('panel_settings')->where('setting_key', 'gw_pub_emojis')->value('setting_value'), true);
+        $this->assertSame('✨', $emojis['title']['emoji']);
+        $this->assertSame('123456', $emojis['title']['custom']);
+    }
+
+    public function test_public_sales_settings_reject_invalid_channel_and_remain_admin_only(): void
+    {
+        $admin = $this->makeAdmin();
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.public-sales'), ['chat' => 'https://t.me/not-a-chat'])
+            ->assertSessionHasErrors(['chat']);
+
+        $editor = $this->makeAdmin(AdminRole::Editor);
+        $this->actingAs($editor, 'admin')
+            ->post(route('admin.gateways.public-sales'), ['chat' => '@saleschannel', 'on' => '1'])
+            ->assertForbidden();
+    }
+
+    public function test_daily_gateway_report_settings_and_test_send_are_admin_only(): void
+    {
+        $admin = $this->makeAdmin();
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 1]], 200)]);
+
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertOk()
+            ->assertSee('گزارش روزانه فروش و درگاه‌ها');
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.report'), [
+                'chat' => '1234567890', 'time' => '21:30', 'enabled' => '1',
+            ])
+            ->assertRedirect(route('admin.gateways.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_report_on', 'setting_value' => '1']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_report_chat', 'setting_value' => '-1001234567890']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_report_time', 'setting_value' => '21:30']);
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.report.test'), [
+                'chat' => '@saleschannel', 'time' => '21:30', 'enabled' => '1',
+            ])
+            ->assertRedirect(route('admin.gateways.index'))
+            ->assertSessionHas('success');
+
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && ($request['chat_id'] ?? null) === '@saleschannel'
+            && str_contains((string) ($request['text'] ?? ''), 'گزارش روزانهٔ فروش'));
+
+        $editor = $this->makeAdmin(AdminRole::Editor);
+        $this->actingAs($editor, 'admin')
+            ->post(route('admin.gateways.report'), ['chat' => '@saleschannel', 'time' => '21:30'])
+            ->assertForbidden();
+    }
+
+    public function test_gateway_invoice_limits_and_custom_messages_are_admin_configurable(): void
+    {
+        $admin = $this->makeAdmin();
+
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.gateways.index'))
+            ->assertOk()
+            ->assertSee('محدودیت ساخت فاکتور درگاه')
+            ->assertSee('حداکثر فاکتور باز');
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.gateways.options'), [
+                'open_limit' => 4,
+                'order_cooldown' => 25,
+                'msg_open' => 'Open {limit}: {list}',
+                'msg_cooldown' => 'Wait {seconds}',
+            ])
+            ->assertRedirect(route('admin.gateways.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_open_limit', 'setting_value' => '4']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_order_cooldown', 'setting_value' => '25']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_msg_open', 'setting_value' => 'Open {limit}: {list}']);
+        $this->assertDatabaseHas('panel_settings', ['setting_key' => 'gw_msg_cooldown', 'setting_value' => 'Wait {seconds}']);
+
+        $editor = $this->makeAdmin(AdminRole::Editor);
+        $this->actingAs($editor, 'admin')
+            ->post(route('admin.gateways.options'), ['open_limit' => 2, 'order_cooldown' => 0])
+            ->assertForbidden();
+    }
+
     public function test_the_inline_toggle_flips_the_active_flag(): void
     {
         $this->actingAs($this->makeAdmin(), 'admin')

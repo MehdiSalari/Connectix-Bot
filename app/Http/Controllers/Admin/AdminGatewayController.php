@@ -6,6 +6,9 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\Gateways\GatewayConfigService;
+use App\Services\Gateways\GatewayReportService;
+use App\Services\Gateways\OnlineGatewayService;
+use App\Services\Gateways\PublicSalesChannelService;
 use App\Services\Panel\PanelSettingsService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -25,6 +28,7 @@ class AdminGatewayController extends Controller
 {
     public function __construct(
         private readonly GatewayConfigService $gateways,
+        private readonly OnlineGatewayService $onlineGateways,
     ) {}
 
     public function index(): View
@@ -49,6 +53,10 @@ class AdminGatewayController extends Controller
                 'tetraminator' => 'کلید API از پنل تترامینیتور. مبلغ به تومان ارسال می‌شود؛ حداقل ۵۰٬۰۰۰ و حداکثر ۱۰٬۰۰۰٬۰۰۰ تومان.',
                 'tetrapay' => 'کلید API از پنل تتراپی. مبلغ به ریال ارسال می‌شود و نتیجه فقط با Verify سمت سرور معتبر است.',
             ],
+            'publicSales' => app(PublicSalesChannelService::class)->settings(),
+            'publicSalesSlots' => PublicSalesChannelService::slots(),
+            'gatewayReport' => app(GatewayReportService::class)->settingsView(),
+            'gatewayOptions' => $this->onlineGateways->gatewayOptions(),
         ]);
     }
 
@@ -120,5 +128,114 @@ class AdminGatewayController extends Controller
         return redirect()
             ->route('admin.gateways.index')
             ->with('success', 'وضعیت درگاه تغییر کرد.');
+    }
+
+    public function updatePublicSales(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'chat' => ['nullable', 'string', 'max:64', 'regex:/^(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-?\d{5,20})?$/'],
+            'on' => ['nullable', 'boolean'],
+            'wallet' => ['nullable', 'boolean'],
+            'amount' => ['nullable', 'boolean'],
+            'footer' => ['nullable', 'boolean'],
+            'emojis' => ['nullable', 'array'],
+            'emojis.*.emoji' => ['nullable', 'string', 'max:16'],
+            'emojis.*.custom' => ['nullable', 'regex:/^\d{0,32}$/'],
+        ]);
+
+        $emojis = [];
+        foreach (PublicSalesChannelService::slots() as $slot => $_meta) {
+            $emojis[$slot] = [
+                'emoji' => trim((string) ($validated['emojis'][$slot]['emoji'] ?? '')),
+                'custom' => preg_replace('/\D/', '', (string) ($validated['emojis'][$slot]['custom'] ?? '')),
+            ];
+        }
+
+        app(PanelSettingsService::class)->saveOverrides([
+            'gw_pub_on' => $request->boolean('on') ? '1' : '0',
+            'gw_pub_chat' => trim((string) ($validated['chat'] ?? '')),
+            'gw_pub_wallet' => $request->boolean('wallet') ? '1' : '0',
+            'gw_pub_amount' => $request->boolean('amount') ? '1' : '0',
+            'gw_pub_footer' => $request->boolean('footer') ? '1' : '0',
+            'gw_pub_emojis' => json_encode($emojis, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+        ]);
+
+        return redirect()->route('admin.gateways.index')->with('success', 'تنظیمات کانال عمومی فروش ذخیره شد.');
+    }
+
+    public function testPublicSales(): RedirectResponse
+    {
+        $result = app(PublicSalesChannelService::class)->sendTest();
+
+        return redirect()->route('admin.gateways.index')->with(
+            $result['ok'] ? 'success' : 'error',
+            $result['ok'] ? 'پیام آزمایشی به کانال ارسال شد.' : 'ارسال آزمایشی ناموفق بود: '.$result['error'],
+        );
+    }
+
+    public function updateReport(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'chat' => ['nullable', 'string', 'max:64'],
+            'time' => ['nullable', 'date_format:H:i'],
+            'enabled' => ['nullable', 'boolean'],
+        ]);
+
+        try {
+            app(GatewayReportService::class)->save([
+                'chat' => $validated['chat'] ?? '',
+                'time' => $validated['time'] ?? '23:55',
+                'enabled' => $request->boolean('enabled'),
+            ]);
+        } catch (\InvalidArgumentException $exception) {
+            return back()->withErrors(['chat' => $exception->getMessage()])->withInput();
+        }
+
+        return redirect()->route('admin.gateways.index')->with('success', 'تنظیمات گزارش روزانه ذخیره شد.');
+    }
+
+    public function testReport(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'chat' => ['nullable', 'string', 'max:64'],
+            'time' => ['nullable', 'date_format:H:i'],
+            'enabled' => ['nullable', 'boolean'],
+        ]);
+
+        try {
+            app(GatewayReportService::class)->save([
+                'chat' => $validated['chat'] ?? '',
+                'time' => $validated['time'] ?? '23:55',
+                'enabled' => $request->boolean('enabled'),
+            ]);
+        } catch (\InvalidArgumentException $exception) {
+            return back()->withErrors(['chat' => $exception->getMessage()])->withInput();
+        }
+
+        $result = app(GatewayReportService::class)->sendNow();
+
+        return redirect()->route('admin.gateways.index')->with(
+            $result['ok'] ? 'success' : 'error',
+            $result['ok'] ? 'گزارش آزمایشی به کانال ارسال شد.' : 'ارسال گزارش آزمایشی ناموفق بود: '.$result['error'],
+        );
+    }
+
+    public function updateOptions(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'open_limit' => ['required', 'integer', 'min:0', 'max:50'],
+            'order_cooldown' => ['required', 'integer', 'min:0', 'max:3600'],
+            'msg_open' => ['nullable', 'string', 'max:1000'],
+            'msg_cooldown' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $this->onlineGateways->saveGatewayOptions([
+            'open_limit' => (int) $validated['open_limit'],
+            'order_cooldown' => (int) $validated['order_cooldown'],
+            'msg_open' => (string) ($validated['msg_open'] ?? ''),
+            'msg_cooldown' => (string) ($validated['msg_cooldown'] ?? ''),
+        ]);
+
+        return redirect()->route('admin.gateways.index')->with('success', 'محدودیت فاکتورهای درگاه ذخیره شد.');
     }
 }

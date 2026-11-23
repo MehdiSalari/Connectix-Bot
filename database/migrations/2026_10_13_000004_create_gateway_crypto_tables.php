@@ -37,6 +37,9 @@ return new class extends Migration
 
     private function createPaymentGateways(): void
     {
+        if (Schema::hasTable('payment_gateways')) {
+            return;
+        }
         Schema::create('payment_gateways', function (Blueprint $table): void {
             $table->id();
             $table->string('gateway_name', 64)->unique();
@@ -57,6 +60,9 @@ return new class extends Migration
 
     private function createGatewayOrders(): void
     {
+        if (Schema::hasTable('gateway_orders')) {
+            return;
+        }
         Schema::create('gateway_orders', function (Blueprint $table): void {
             $table->id();
             $table->string('token', 64)->unique();
@@ -84,6 +90,9 @@ return new class extends Migration
 
     private function createCryptoPayments(): void
     {
+        if (Schema::hasTable('crypto_payments')) {
+            return;
+        }
         Schema::create('crypto_payments', function (Blueprint $table): void {
             $table->id();
             $table->string('chat_id');
@@ -118,6 +127,9 @@ return new class extends Migration
 
     private function createCryptoHashes(): void
     {
+        if (Schema::hasTable('crypto_hashes')) {
+            return;
+        }
         Schema::create('crypto_hashes', function (Blueprint $table): void {
             $table->id();
             $table->string('network', 8);
