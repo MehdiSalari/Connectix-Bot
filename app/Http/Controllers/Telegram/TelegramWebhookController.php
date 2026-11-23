@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Telegram;
 
 use App\Models\HandledUpdate;
+use App\Services\AutoTick\AutoTickService;
+use App\Services\Monitoring\FloodGuard;
+use App\Services\Panel\PanelSettingsService;
 use App\Services\Telegram\TelegramGateway;
+use App\Services\Telegram\TelegramService;
 use App\Support\LogRedaction;
 use App\Telegram\TelegramUpdate;
 use Illuminate\Http\JsonResponse;
@@ -24,10 +28,17 @@ class TelegramWebhookController extends Controller
 {
     public function __construct(
         private readonly TelegramGateway $gateway,
+        private readonly FloodGuard $floodGuard,
+        private readonly PanelSettingsService $panelSettings,
+        private readonly TelegramService $telegram,
+        private readonly AutoTickService $autoTick,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
     {
+        // Never hold Telegram's response open for maintenance work. The
+        // service refuses registration unless FPM/LiteSpeed can flush first.
+        $this->autoTick->registerForWebhook();
         $payload = $request->json()->all();
 
         if (! is_array($payload) || $payload === []) {
@@ -50,6 +61,33 @@ class TelegramWebhookController extends Controller
             ]);
 
             return $this->ok();
+        }
+
+        // FloodGuard runs before the update ledger/handler, matching v8's
+        // once-per-update check. Bot admins are explicitly exempt.
+        $userId = (string) ($update->fromUserId() ?? '');
+        if ($userId !== '') {
+            $isAdmin = in_array($userId, $this->panelSettings->adminIds(), true);
+            $verdict = $this->floodGuard->check($userId, $isAdmin);
+            if ($verdict['blocked']) {
+                try {
+                    $wait = $verdict['wait'];
+                    $message = "🚫 شما به دلیل اسپم محدود شده‌اید.\n⏳ {$wait} ثانیه دیگر صبر کنید.";
+                    if ($update->isCallbackQuery() && $update->callbackId() !== null) {
+                        $this->telegram->call('answerCallbackQuery', [
+                            'callback_query_id' => $update->callbackId(),
+                            'text' => $message,
+                            'show_alert' => true,
+                        ]);
+                    } elseif ($verdict['notify'] && $update->chatId() !== null) {
+                        $this->telegram->sendMessage($update->chatId(), $message);
+                    }
+                } catch (Throwable $e) {
+                    Log::warning('Flood guard notification failed.', ['exception' => $e::class]);
+                }
+
+                return $this->ok();
+            }
         }
 
         if (! $this->claim($updateId)) {

@@ -38,6 +38,7 @@ class AdminBroadcastController extends Controller
      */
     private const MEDIA_RULES = [
         'nullable',
+        'prohibited_unless:type,SEND',
         'file',
         'mimes:jpg,jpeg,png,gif,webp,mp4',
         'mimetypes:image/jpeg,image/png,image/gif,image/webp,video/mp4,application/mp4',
@@ -50,27 +51,39 @@ class AdminBroadcastController extends Controller
 
     public function show(): View
     {
+        $progress = $this->broadcast->progressJob();
+
         return view('admin.broadcast.index', [
             'appName' => app(PanelSettingsService::class)->appName(),
-            'running' => $this->broadcast->pending() !== null,
-            'sent' => $this->broadcast->pending() === null ? null : $this->broadcast->progress(),
+            'running' => ($progress['status'] ?? 'IDLE') === 'RUNNING',
+            'sent' => $progress['current'] ?? 0,
+            'progress' => $progress,
+            'progressUrl' => isset($progress['id']) ? route('admin.broadcast.progress', ['id' => $progress['id']]) : null,
+            'history' => $this->broadcast->history(),
         ]);
     }
 
     /**
      * Validate and either send a test message or start a real broadcast.
      *
-     * Mirrors broadcast_start.php: the media file, if any, is parked next to
-     * the job state, a test is delivered to the administrator's own chat right
-     * away and its media deleted, and a real run is persisted for the progress
-     * stream to pick up.
+     * Media bytes are stored privately; the durable job and recipient snapshot
+     * are committed to the database before the progress stream starts.
      */
     public function start(Request $request): JsonResponse
     {
+        $request->mergeIfMissing(['type' => 'SEND']);
         $data = $request->validate([
-            'message' => ['required', 'string', 'max:4096'],
+            'message' => ['nullable', 'required_if:type,SEND', 'string', 'max:4096'],
             'test' => ['sometimes', 'boolean'],
             'media' => self::MEDIA_RULES,
+            'type' => ['nullable', 'in:SEND,FORWARD,COPY'],
+            'from_chat_id' => ['nullable', 'string', 'max:255'],
+            'message_id' => ['nullable', 'string', 'max:255'],
+            'pin' => ['sometimes', 'boolean'],
+            'segment' => ['nullable', 'in:all,buyers,non_buyers,inactive_days,test_users,joined_between'],
+            'segment_days' => ['nullable', 'integer', 'min:1', 'max:3650'],
+            'segment_from' => ['nullable', 'date_format:Y-m-d'],
+            'segment_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:segment_from'],
         ]);
 
         /** @var Admin $admin */
@@ -91,6 +104,20 @@ class AdminBroadcastController extends Controller
         }
 
         if ($request->boolean('test')) {
+            if (($data['type'] ?? 'SEND') !== 'SEND') {
+                try {
+                    $response = $this->broadcast->sendCopyTest(
+                        (string) ($data['type'] ?? 'COPY'),
+                        (string) ($data['from_chat_id'] ?? ''),
+                        (string) ($data['message_id'] ?? ''),
+                        (string) $admin->chat_id,
+                    );
+
+                    return response()->json(['success' => true, 'test' => true, 'message' => 'تست با موفقیت ارسال شد!', 'description' => '']);
+                } catch (\Throwable $exception) {
+                    return response()->json(['success' => false, 'test' => true, 'message' => 'خطا در ارسال تست', 'description' => $exception->getMessage()]);
+                }
+            }
             [$ok, $error] = $this->broadcast->sendTest(
                 (string) $data['message'],
                 $media,
@@ -105,21 +132,37 @@ class AdminBroadcastController extends Controller
             ]);
         }
 
-        $this->broadcast->persist(
-            (string) $data['message'],
-            $media,
-            (string) $admin->chat_id,
-            false,
-        );
+        $type = (string) ($data['type'] ?? 'SEND');
+        $job = $this->broadcast->createJob($type, $data['message'] ?? null, (string) $admin->id, [
+            'media' => $media,
+            'from_chat_id' => $data['from_chat_id'] ?? null,
+            'message_id' => $data['message_id'] ?? null,
+            'pin' => $request->boolean('pin'),
+            'segment' => $data['segment'] ?? 'all',
+            'segment_params' => ['days' => $data['segment_days'] ?? 30, 'from' => $data['segment_from'] ?? '', 'to' => $data['segment_to'] ?? ''],
+            'notify_chat_id' => (string) $admin->chat_id,
+        ]);
+
+        if (empty($job['success'])) {
+            if ($media !== null && File::exists($media)) {
+                File::delete($media);
+            }
+
+            return response()->json(['ok' => false, 'message' => $job['message'] ?? 'ارسال شروع نشد', 'running_id' => $job['running_id'] ?? null], 409);
+        }
+
+        $request->session()->put('broadcast_job_tokens.'.$job['id'], $job['token']);
 
         return response()->json([
             'ok' => true,
-            'progress_url' => route('admin.broadcast.progress'),
+            'id' => $job['id'],
+            'total' => $job['total'],
+            'progress_url' => route('admin.broadcast.progress', ['id' => $job['id']]),
         ]);
     }
 
     /**
-     * The Server-Sent Events stream that runs the send loop.
+     * The Server-Sent Events stream that runs or watches the durable job.
      *
      * Each recipient produces a `log` event, the loop emits empty `progress`
      * events, and the final `done` event carries the totals. The stream ends
@@ -139,31 +182,84 @@ class AdminBroadcastController extends Controller
             abort(403);
         }
 
-        return response()->stream(function () use ($request): void {
+        $jobId = $request->integer('id');
+        if ($jobId < 1) {
+            abort(422);
+        }
+        $token = $request->session()->pull('broadcast_job_tokens.'.$jobId);
+
+        return response()->stream(function () use ($jobId, $token): void {
             $this->streamHeaders();
+            $onProgress = function (string $chatId, bool $ok, string $error, int $done, int $total): void {
+                $this->event([
+                    'type' => 'log',
+                    'chat_id' => $this->mask($chatId),
+                    'status' => $ok ? 'success' : 'error',
+                    'message' => $ok ? 'ارسال شد' : ($error !== '' ? $error : 'خطا'),
+                ]);
+                $this->event(['type' => 'progress', 'done' => $done, 'total' => $total]);
+            };
 
-            $withSecret = $request->boolean('with_secret');
-
-            $this->broadcast->run(
-                function (string $chatId, bool $ok, string $error, int $done, int $total) use ($withSecret): void {
-                    $this->event([
-                        'type' => 'log',
-                        'chat_id' => $withSecret ? $chatId : $this->mask($chatId),
-                        'status' => $ok ? 'success' : 'error',
-                        'message' => $ok ? 'ارسال شد' : ($error !== '' ? $error : 'خطا'),
-                    ]);
-
-                    $this->event(['type' => 'progress', 'done' => $done, 'total' => $total]);
-                },
-                function (int $total): void {
-                    $this->event(['type' => 'done', 'total' => $total]);
-                },
-            );
+            @ignore_user_abort(true);
+            @set_time_limit(0);
+            if (is_string($token) && $token !== '') {
+                $result = $this->broadcast->processJob($jobId, $token, $onProgress);
+            } else {
+                // A refreshed page is a watcher, not a competing worker. It
+                // takes over only after the persisted heartbeat is stale.
+                while (true) {
+                    $progress = $this->broadcast->progressJob($jobId);
+                    if (! in_array($progress['status'] ?? '', ['RUNNING', 'PREPARING'], true)) {
+                        $result = $progress;
+                        break;
+                    }
+                    if (! empty($progress['stalled'])) {
+                        $result = $this->broadcast->processJob($jobId, null, $onProgress);
+                        break;
+                    }
+                    $this->event(['type' => 'progress', 'done' => $progress['current'] ?? 0, 'total' => $progress['total'] ?? 0]);
+                    sleep(1);
+                }
+            }
+            $this->event(['type' => 'done', 'status' => $result['status'] ?? 'UNKNOWN', 'total' => $result['total'] ?? 0]);
         }, 200, [
             'Content-Type' => 'text/event-stream',
             'Cache-Control' => 'no-cache',
             'X-Accel-Buffering' => 'no',
         ]);
+    }
+
+    public function stop(): JsonResponse
+    {
+        return response()->json(['success' => $this->broadcast->requestStop()]);
+    }
+
+    public function schedule(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'source_chat_id' => ['required', 'string', 'max:255'],
+            'source_message_id' => ['required', 'string', 'max:255'],
+            'scheduled_at' => ['required', 'date', 'after:now'],
+        ]);
+        /** @var Admin $admin */
+        $admin = $request->user('admin');
+        $id = $this->broadcast->scheduleCopy($admin->chat_id, $data['source_chat_id'], $data['source_message_id'], new \DateTimeImmutable($data['scheduled_at']));
+
+        return response()->json(['success' => true, 'scheduled_id' => $id]);
+    }
+
+    public function segmentCount(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'segment' => ['nullable', 'in:all,buyers,non_buyers,inactive_days,test_users,joined_between'],
+            'days' => ['nullable', 'integer', 'min:1', 'max:3650'],
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:from'],
+        ]);
+        $segment = (string) ($data['segment'] ?? 'all');
+        $params = ['days' => $data['days'] ?? 30, 'from' => $data['from'] ?? '', 'to' => $data['to'] ?? ''];
+
+        return response()->json(['count' => $this->broadcast->countSegmentTargets($segment, $params), 'label' => $segment]);
     }
 
     // -----------------------------------------------------------------

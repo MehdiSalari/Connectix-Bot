@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Services\AutoTick\AutoTickService;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -21,6 +22,8 @@ class AuthenticateAdmin
     public function handle(Request $request, Closure $next): Response
     {
         if (Auth::guard('admin')->check()) {
+            app(AutoTickService::class)->registerForPanel();
+
             return $next($request);
         }
 
