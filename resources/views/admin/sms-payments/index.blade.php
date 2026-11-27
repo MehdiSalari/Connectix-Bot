@@ -48,7 +48,6 @@
                     <th>بانک</th>
                     <th>نوع پرداخت</th>
                     <th>وضعیت</th>
-                    <th>انقضا</th>
                     <th>تاریخ</th>
                     <th></th>
                 </tr>
@@ -67,15 +66,14 @@
                         <td>{{ $deposit->bank ?? '-' }}</td>
                         <td>{{ $deposit->typeLabel() ?? '—' }}</td>
                         <td><span class="badge {{ $statusTone }}">{{ $statusLabel }}</span></td>
-                        <td>{{ $deposit->expired_at?->format('Y-m-d H:i') }}</td>
-                        <td>{{ $deposit->created_at?->format('Y-m-d H:i') }}</td>
+                        <td>{{ \App\Support\JalaliDate::formatDate($deposit->created_at) }}</td>
                         <td class="cell-actions">
                             <button type="button" class="btn ghost"
                                     data-sms-details="{{ $deposit->id }}">جزئیات</button>
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="7" class="muted">{{ ($search !== '' || $bank !== '' || $from !== null || $to !== null) ? 'پیامکی با این فیلترها پیدا نشد.' : 'پیامکی ثبت نشده است.' }}</td></tr>
+                    <tr><td colspan="6" class="muted">{{ ($search !== '' || $bank !== '' || $from !== null || $to !== null) ? 'پیامکی با این فیلترها پیدا نشد.' : 'پیامکی ثبت نشده است.' }}</td></tr>
                 @endforelse
             </tbody>
         </table>

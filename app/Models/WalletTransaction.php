@@ -40,4 +40,9 @@ class WalletTransaction extends Model
     {
         return $this->belongsTo(Wallet::class, 'wallet_id');
     }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'chat_id', 'chat_id');
+    }
 }

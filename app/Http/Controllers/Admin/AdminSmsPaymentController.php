@@ -38,6 +38,14 @@ class AdminSmsPaymentController extends Controller
         $digits = preg_replace('/\D+/', '', $latin) ?? '';
 
         $deposits = SmsPayment::query()
+            // Keep matched deposits as historical payment records even when
+            // their matching window has elapsed; hide only expired, unmatched
+            // deposits that can no longer be used.
+            ->where(function ($query): void {
+                $query->whereNotNull('payment_id')
+                    ->orWhereNull('expired_at')
+                    ->orWhere('expired_at', '>', now());
+            })
             ->when($bank !== '', fn ($query) => $query->where('bank', $bank))
             ->when($from !== null, fn ($query) => $query->whereDate('created_at', '>=', $from))
             ->when($to !== null, fn ($query) => $query->whereDate('created_at', '<=', $to))

@@ -425,6 +425,7 @@
     {{-- تاریخچه‌ی کیف پول و بزرگ‌نمایی عکس. هر دو روی همه‌ی صفحات‌اند: هر
          دکمه‌ای با data-wallet-history یا data-photo همین‌ها را باز می‌کند. --}}
     @include('partials.wallet-history')
+    @include('partials.wallet-transaction-details')
     @include('partials.photo-lightbox')
 
     <script>

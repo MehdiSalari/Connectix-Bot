@@ -15,18 +15,22 @@
         <table>
             <thead>
                 <tr>
-                    <th>شناسه گفتگو</th>
+                    <th>کاربر</th>
                     <th>مبلغ</th>
                     <th>عملیات</th>
                     <th>نوع</th>
                     <th>وضعیت</th>
                     <th>تاریخ</th>
+                    <th>عملیات</th>
                 </tr>
             </thead>
             <tbody>
                 @forelse ($transactions as $tx)
                     <tr>
-                        <td class="ltr">{{ $tx->chat_id }}</td>
+                        <td>
+                            <strong>{{ $tx->user?->name ?: 'کاربر نامشخص' }}</strong>
+                            <div class="muted ltr">{{ $tx->chat_id }}</div>
+                        </td>
                         <td>
                             {{-- جهت پول با رنگ و فلش گفته می‌شود، نه فقط با کلمه‌ی
                                  «افزایش»/«کاهش». --}}
@@ -35,13 +39,14 @@
                             </span>
                             <span class="muted">تومان</span>
                         </td>
-                        <td>{{ $tx->operation->label() }}</td>
+                        <td><span class="{{ $tx->operation === \App\Enums\WalletOperation::Increase ? 'money-up' : 'money-down' }}">{{ $tx->operation->label() }}</span></td>
                         <td>{{ $tx->type->label() }}</td>
                         <td><span class="badge {{ $tx->status->isPending() ? 'wait' : ($tx->status->value === 'SUCCESS' ? 'ok' : 'no') }}">{{ $tx->status->labelForAdmin() }}</span></td>
-                        <td>{{ $tx->created_at?->format('Y-m-d H:i') }}</td>
+                        <td>{{ \App\Support\JalaliDate::formatDateTime($tx->created_at) ?? '—' }}</td>
+                        <td><button type="button" class="btn ghost" data-wallet-transaction-details="{{ $tx->id }}">جزئیات</button></td>
                     </tr>
                 @empty
-                    <tr><td colspan="6" class="muted">تراکنشی یافت نشد.</td></tr>
+                    <tr><td colspan="7" class="muted">تراکنشی یافت نشد.</td></tr>
                 @endforelse
             </tbody>
         </table>

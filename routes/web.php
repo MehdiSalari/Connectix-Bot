@@ -275,6 +275,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
         Route::get('wallet-transactions', [AdminWalletTransactionController::class, 'index'])
             ->middleware('admin.role:admin,editor')
             ->name('wallet-transactions.index');
+        Route::get('wallet-transactions/{walletTransaction}/details', [AdminWalletTransactionController::class, 'details'])
+            ->middleware('admin.role:admin,editor')
+            ->name('wallet-transactions.details');
         Route::get('sms-payments', [AdminSmsPaymentController::class, 'index'])
             ->middleware('admin.role:admin,editor')
             ->name('sms-payments.index');

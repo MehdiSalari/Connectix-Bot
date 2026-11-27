@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support;
 
 use DateTimeImmutable;
+use DateTimeInterface;
 use DateTimeZone;
 
 /**
@@ -104,6 +105,26 @@ class JalaliDate
     public static function toPersianDigits(string|int $value): string
     {
         return strtr((string) $value, self::PERSIAN_DIGITS);
+    }
+
+    public static function formatDateTime(?DateTimeInterface $date): ?string
+    {
+        if ($date === null) {
+            return null;
+        }
+
+        return self::formatDate($date).' '.self::toPersianDigits($date->format('H:i'));
+    }
+
+    public static function formatDate(?DateTimeInterface $date): ?string
+    {
+        if ($date === null) {
+            return null;
+        }
+
+        $jalali = self::gregorianToJalali((int) $date->format('Y'), (int) $date->format('n'), (int) $date->format('j'));
+
+        return self::toPersianDigits(sprintf('%04d/%02d/%02d', $jalali['year'], $jalali['month'], $jalali['day']));
     }
 
     /**

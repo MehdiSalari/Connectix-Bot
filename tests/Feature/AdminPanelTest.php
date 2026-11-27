@@ -11,6 +11,8 @@ use App\Enums\WalletTransactionStatus;
 use App\Enums\WalletTransactionType;
 use App\Models\Admin;
 use App\Models\Client;
+use App\Models\CryptoPayment;
+use App\Models\GatewayOrder;
 use App\Models\Panel;
 use App\Models\Payment;
 use App\Models\SmsPayment;
@@ -19,7 +21,9 @@ use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use App\Services\Panel\PanelSettingsService;
 use App\Services\Plan\PlanService;
+use App\Support\JalaliDate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -620,6 +624,155 @@ class AdminPanelTest extends TestCase
             ->assertSee('>جزئیات</button>', false);
     }
 
+    public function test_wallet_transaction_details_show_the_user_and_bank_sms_source(): void
+    {
+        $user = $this->makeUser('771', 'Wallet Buyer');
+        $wallet = Wallet::query()->create(['chat_id' => $user->chat_id, 'balance' => '45000']);
+        $transaction = WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'amount' => '45000',
+            'operation' => WalletOperation::Increase->value,
+            'chat_id' => $user->chat_id,
+            'status' => WalletTransactionStatus::Success->value,
+            'type' => WalletTransactionType::CardToCard->value,
+            'created_at' => now(),
+        ]);
+        SmsPayment::query()->create([
+            'message' => 'واریز آزمایشی از بانک ملت',
+            'amount' => 45000,
+            'bank' => 'mellat',
+            'payment_id' => (string) $transaction->id,
+            'payment_type' => 'wallet',
+            'created_at' => now(),
+        ]);
+
+        $this->postingAs(AdminRole::Editor)
+            ->get(route('admin.wallet-transactions.index'))
+            ->assertOk()
+            ->assertSee('Wallet Buyer')
+            ->assertSee('data-wallet-transaction-details="'.$transaction->id.'"', false);
+
+        $this->getJson(route('admin.wallet-transactions.details', $transaction))
+            ->assertOk()
+            ->assertJsonPath('user.name', 'Wallet Buyer')
+            ->assertJsonPath('user.chat_id', '771')
+            ->assertJsonPath('source.kind', 'payment')
+            ->assertJsonPath('source.bank', 'mellat')
+            ->assertJsonPath('source.description', 'واریز آزمایشی از بانک ملت')
+            ->assertJsonPath('transaction.direction', 'up');
+    }
+
+    public function test_admin_wallet_adjustment_details_are_labelled_as_admin_activity(): void
+    {
+        $user = $this->makeUser('772', 'Admin Adjusted');
+        $wallet = Wallet::query()->create(['chat_id' => $user->chat_id, 'balance' => '1000']);
+        $transaction = WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'amount' => '1000',
+            'operation' => WalletOperation::Decrease->value,
+            'chat_id' => $user->chat_id,
+            'status' => WalletTransactionStatus::Success->value,
+            'type' => WalletTransactionType::DoneByAdmin->value,
+            'description' => 'اصلاح موجودی',
+            'created_at' => now(),
+        ]);
+
+        $this->postingAs()
+            ->getJson(route('admin.wallet-transactions.details', $transaction))
+            ->assertOk()
+            ->assertJsonPath('source.kind', 'admin')
+            ->assertJsonPath('source.title', 'تغییر موجودی توسط ادمین')
+            ->assertJsonPath('source.description', 'این تغییر موجودی توسط ادمین ثبت شده است.')
+            ->assertJsonPath('source.date', JalaliDate::formatDateTime($transaction->created_at))
+            ->assertJsonPath('transaction.direction', 'down');
+    }
+
+    public function test_wallet_purchase_details_include_the_uniquely_matched_wallet_order(): void
+    {
+        $user = $this->makeUser('773', 'Wallet Order Buyer');
+        $wallet = Wallet::query()->create(['chat_id' => $user->chat_id, 'balance' => '0']);
+        $payment = $this->makePayment($user, [
+            'method' => PaymentMethod::Wallet,
+            'price' => '120,000',
+            'order_number' => 'WALLET-773',
+            'coupon' => 'SAVE10',
+            'created_at' => now(),
+        ]);
+        $transaction = WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'amount' => '120000',
+            'operation' => WalletOperation::Decrease->value,
+            'chat_id' => $user->chat_id,
+            'status' => WalletTransactionStatus::Success->value,
+            'type' => WalletTransactionType::Buy->value,
+            'created_at' => now(),
+        ]);
+
+        $this->postingAs()
+            ->getJson(route('admin.wallet-transactions.details', $transaction))
+            ->assertOk()
+            ->assertJsonPath('source.kind', 'purchase')
+            ->assertJsonPath('source.coupon', 'SAVE10')
+            ->assertJsonPath('source.payment_status', 'در انتظار')
+            ->assertJsonPath('source.description', 'سفارش شماره WALLET-773 · پلن: plan-x');
+    }
+
+    public function test_wallet_ledger_hides_expired_gateway_and_crypto_rows_and_shows_only_jalali_transaction_date(): void
+    {
+        $user = $this->makeUser('774', 'Wallet History');
+        $wallet = Wallet::query()->create(['chat_id' => $user->chat_id, 'balance' => '0']);
+        $makeTransaction = function (int $amount) use ($wallet, $user): WalletTransaction {
+            return WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'amount' => (string) $amount,
+                'operation' => WalletOperation::Increase->value,
+                'chat_id' => $user->chat_id,
+                'status' => WalletTransactionStatus::CanceledByUser->value,
+                'type' => WalletTransactionType::Gateway->value,
+                'created_at' => '2026-11-25 12:34:56',
+            ]);
+        };
+
+        $expiredGatewayTransaction = $makeTransaction(81001);
+        GatewayOrder::query()->create([
+            'token' => 'expired-wallet-gateway-81001',
+            'chat_id' => $user->chat_id,
+            'kind' => 'wallet',
+            'wallet_tx_id' => $expiredGatewayTransaction->id,
+            'gateway' => 'test',
+            'amount_toman' => 81001,
+            'amount_sent' => 81001,
+            'status' => 'EXPIRED',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $expiredCryptoTransaction = $makeTransaction(81002);
+        CryptoPayment::query()->create([
+            'chat_id' => $user->chat_id,
+            'kind' => 'wallet',
+            'wallet_tx_id' => $expiredCryptoTransaction->id,
+            'network' => 'trx',
+            'pay_address' => 'TTestAddress',
+            'amount_toman' => 81002,
+            'status' => 'EXPIRED',
+            'created_at' => now(),
+            'updated_at' => now(),
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        $visibleTransaction = $makeTransaction(81003);
+        $html = $this->postingAs()->get(route('admin.wallet-transactions.index'))->assertOk()->getContent();
+
+        $this->assertStringNotContainsString('81,001', $html);
+        $this->assertStringNotContainsString('81,002', $html);
+        $this->assertStringContainsString('81,003', $html);
+        $this->assertStringContainsString(JalaliDate::formatDateTime($visibleTransaction->created_at), $html);
+        preg_match('/<table>.*?<\\/table>/s', $html, $table);
+        $this->assertNotEmpty($table[0] ?? null, 'wallet ledger table should render');
+        $this->assertStringNotContainsString('تاریخ انقضا', $table[0]);
+    }
+
     public function test_the_sms_search_covers_amount_and_text_in_both_digit_shapes(): void
     {
         SmsPayment::query()->create([
@@ -735,6 +888,48 @@ class AdminPanelTest extends TestCase
             ->assertSee('class="badge wait"', false)
             // ستون شمار سفارش جای خود را به همین دو ستون داده است
             ->assertDontSee('<th>سفارش</th>', false);
+    }
+
+    public function test_the_sms_list_hides_expired_unmatched_rows_and_shows_only_the_jalali_date(): void
+    {
+        SmsPayment::query()->create([
+            'message' => 'واریز منقضی‌نشده',
+            'amount' => 731111,
+            'bank' => 'blu',
+            'expired_at' => now()->addMinutes(5),
+            'created_at' => now()->setDate(2026, 10, 1)->setTime(12, 34),
+        ]);
+        SmsPayment::query()->create([
+            'message' => 'واریز منقضی',
+            'amount' => 732222,
+            'bank' => 'blu',
+            'expired_at' => now()->subMinute(),
+            'created_at' => now()->subDay(),
+        ]);
+        // A matched deposit remains in the ledger as a historical payment,
+        // even though its original matching window has elapsed.
+        SmsPayment::query()->create([
+            'message' => 'واریز تطبیق‌خورده',
+            'amount' => 733333,
+            'bank' => 'blu',
+            'payment_id' => '98765',
+            'payment_type' => 'buy',
+            'expired_at' => now()->subDay(),
+            'created_at' => now()->subDays(2),
+        ]);
+
+        $createdAt = Carbon::parse('2026-10-01 12:34:00');
+
+        $this->postingAs()
+            ->get(route('admin.sms-payments.index'))
+            ->assertOk()
+            ->assertSee('731,111')
+            ->assertDontSee('732,222')
+            ->assertSee('733,333')
+            ->assertSee(JalaliDate::formatDate($createdAt))
+            ->assertSee('<th>تاریخ</th>', false)
+            ->assertDontSee('<th>انقضا</th>', false)
+            ->assertDontSee('2026-10-01 12:34');
     }
 
     public function test_the_deposit_sheet_returns_its_row_buyer_and_order(): void
